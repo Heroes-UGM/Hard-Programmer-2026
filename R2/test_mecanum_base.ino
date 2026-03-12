@@ -10,25 +10,25 @@ Adafruit_PWMServoDriver pca40 = Adafruit_PWMServoDriver(0x40);
 Adafruit_PWMServoDriver pca60 = Adafruit_PWMServoDriver(0x60);
 
 // Front Left
-#define M1A 7
-#define M1B 6
+#define M1A 6
+#define M1B 7
 
-// Front Right
-#define M2A 13
-#define M2B 12
-
-// Rear left
-#define M3A 4
-#define M3B 9
+// Rear left front right
+#define M2A 8
+#define M2B 5
 
 // Rear right
-#define M4A 8
-#define M4B 5
+#define M4A 4
+#define M4B 9
+
+// Front Right rear left
+#define M3A 12
+#define M3B 13
 
 Encoder encM1(10, 11); 
 Encoder encM2(9, 8);   
-Encoder encM3(4, 5);   
-Encoder encM4(6, 7);   
+Encoder encM3(7, 6);   
+Encoder encM4(4, 5);   
 
 // Motor Specs
 const float MOTOR_PPR   = 7.0;
@@ -46,7 +46,7 @@ float R = 0.05; // meter
 
 // Robot velocity input (-500 to 500)
 float Vx = 0; // Percent -100% until +100% based on maximum rpm
-float Vy = 10; // Percent -100% until +100% based on maximum rpm
+float Vy = -10; // Percent -100% until +100% based on maximum rpm
 float Wz = 0; // Percent -100% until +100% based on maximum rpm
 
 // Wheel speeds (RPM target)
