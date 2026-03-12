@@ -17,13 +17,27 @@ Adafruit_PWMServoDriver pca60 = Adafruit_PWMServoDriver(0x60);
 #define M2A 13
 #define M2B 12
 
-// Rear Left
+// Rear right
 #define M3A 9
 #define M3B 4
 
-// Rear Right
+// Rear left
 #define M4A 8
 #define M4B 5
+
+Encoder encM1(10, 11); 
+Encoder encM2(9, 8);   
+Encoder encM3(6, 7);   
+Encoder encM4(5, 4);   
+
+// Motor Specs
+const float MOTOR_PPR   = 7.0;
+const float GEAR_RATIO  = 19.2;
+const float TICKS_PER_REV = (MOTOR_PPR * 4.0) * GEAR_RATIO;
+
+unsigned long lastTime = 0;
+long lastPosition = 0;
+const int INTERVAL = 20; // ms
 
 // Robot geometry 
 float L = 0.21; // meter
@@ -32,15 +46,27 @@ float R = 0.05; // meter
 
 // Robot velocity input (-500 to 500)
 float Vx = 0; // Percent -100% until +100% based on maximum rpm
-float Vy = 20; // Percent -100% until +100% based on maximum rpm
+float Vy = 15; // Percent -100% until +100% based on maximum rpm
 float Wz = 0; // Percent -100% until +100% based on maximum rpm
 
 // Wheel speeds (RPM target)
 float w1, w2, w3, w4;
 
 const float MAX_RPM = 500;
-
 const int MAX_PWM = 4095;
+
+// Encoder state
+long lastPosM1 = 0;
+long lastPosM2 = 0;
+long lastPosM3 = 0;
+long lastPosM4 = 0;
+
+float rpmM1 = 0;
+float rpmM2 = 0;
+float rpmM3 = 0;
+float rpmM4 = 0;
+
+unsigned long lastEncoderTime = 0;
 
 void setup()
 {
@@ -56,20 +82,17 @@ void setup()
   pca60.setPWMFreq(1600);
 
   Serial.setTimeout(50);
-
+  
   Serial.println("Enter Vx Vy Wz (-100 to 100)");
 }
 
 void loop()
 {
+  readEncoder();
   readInput();
-
   mecanumControl();
-
   outputMotors();
-
   printData();
-
   delay(20);
 }
 
@@ -150,7 +173,18 @@ void printData()
   Serial.print("  W3: ");
   Serial.print(w3);
   Serial.print("  W4: ");
-  Serial.println(w4);
+  Serial.print(w4);
+
+  Serial.print("   |   ");
+
+  Serial.print("RPM1: ");
+  Serial.print(rpmM1);
+  Serial.print("  RPM2: ");
+  Serial.print(rpmM2);
+  Serial.print("  RPM3: ");
+  Serial.print(rpmM3);
+  Serial.print("  RPM4: ");
+  Serial.println(rpmM4);
 }
 
 int rpmToPWM(float rpm)
@@ -189,4 +223,40 @@ void outputMotors()
   driveMotor(M2A, M2B, w2); // Front Right
   driveMotor(M3A, M3B, w3); // Rear Left
   driveMotor(M4A, M4B, w4); // Rear Right
+}
+
+void readEncoder()
+{
+  unsigned long currentTime = millis();
+
+  if (currentTime - lastEncoderTime >= INTERVAL)
+  {
+    // Current positions
+    long posM1 = encM1.read();
+    long posM2 = encM2.read();
+    long posM3 = encM3.read();
+    long posM4 = encM4.read();
+
+    unsigned long deltaTime = currentTime - lastEncoderTime;
+
+    // Tick differences
+    long d1 = posM1 - lastPosM1;
+    long d2 = posM2 - lastPosM2;
+    long d3 = posM3 - lastPosM3;
+    long d4 = posM4 - lastPosM4;
+
+    // RPM calculation
+    rpmM1 = ((float)d1 / TICKS_PER_REV) * (60000.0 / deltaTime) * -1;
+    rpmM2 = ((float)d2 / TICKS_PER_REV) * (60000.0 / deltaTime) * -1;
+    rpmM3 = ((float)d3 / TICKS_PER_REV) * (60000.0 / deltaTime) * -1;
+    rpmM4 = ((float)d4 / TICKS_PER_REV) * (60000.0 / deltaTime) * -1;
+
+    // Update last positions
+    lastPosM1 = posM1;
+    lastPosM2 = posM2;
+    lastPosM3 = posM3;
+    lastPosM4 = posM4;
+
+    lastEncoderTime = currentTime;
+  }
 }
