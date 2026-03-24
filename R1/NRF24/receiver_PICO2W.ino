@@ -4,12 +4,16 @@
 
 RF24 radio(8, 9); // CE, CSN
 
-const byte address[6] = {'H','E','R','O','E','5'};
+const byte address[6] = {'H','E','R','0','E','S'};
 struct WheelData {float w1; float w2; float w3; float w4;};
 WheelData data;
 float w1 = 0, w2 = 0, w3 = 0, w4 = 0;
 unsigned long lastReceiveTime = 0;   
 const unsigned long timeout = 200;   
+
+unsigned long lastBuzzTime = 0; // Diconnected Buzzer indicator
+const unsigned long buzzInterval = 200; 
+bool buzzState = false;
 
 void setup() {
   Serial.begin(115200);
@@ -21,10 +25,10 @@ void setup() {
   SPI1.begin();
 
   radio.begin(&SPI1);
-  radio.setChannel(90); 
+  radio.setChannel(123); 
   radio.setPALevel(RF24_PA_MAX);
   radio.openReadingPipe(0, address);
-  radio.setDataRate(RF24_2MBPS);
+  radio.setDataRate(RF24_250KBPS);
   radio.startListening();    
 }
 
@@ -49,8 +53,19 @@ void getData() {
     w3 = data.w3;
     w4 = data.w4;
     lastReceiveTime = millis();
+    analogWrite(13, 0);
   }
   if (millis() - lastReceiveTime > timeout) { // avoid zeroing 
     w1 = w2 = w3 = w4 = 0;
+    unsigned long now = millis(); // Non-blocking flip-flop buzzer
+    if (now - lastBuzzTime >= buzzInterval) {
+      buzzState = !buzzState;
+      lastBuzzTime = now;
+    }
+    if (buzzState) {
+      analogWrite(13, 5);
+    } else {
+      analogWrite(13, 0);
+    }
   }
 }
