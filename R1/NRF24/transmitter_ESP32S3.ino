@@ -34,6 +34,7 @@ void setup()
   radio.setChannel(123); 
   radio.setPALevel(RF24_PA_MAX);
   radio.openWritingPipe(address);
+  radio.enableDynamicPayloads();
   radio.setDataRate(RF24_250KBPS);
   radio.stopListening(); // TX mode
 }
@@ -90,28 +91,56 @@ void readInput() // from controller
   static unsigned long lastChange = 0;
   static int state = 0;
 
-  unsigned long now = millis();
+  static int vxValue = -100;
+  static int vyValue = 0;
+  static int wzValue = 0;
 
-  if (now - lastChange >= 2000) // 2 seconds
+  unsigned long now = millis();
+  if (now - lastChange >= 50) // update every 100 ms
   {
     lastChange = now;
 
     switch (state)
     {
-      case 0: Vx = 20;  Vy = 0;    Wz = 0;    break;
-      case 1: Vx = 0;    Vy = 30;  Wz = 0;    break;
-      case 2: Vx = 0;    Vy = 0;    Wz = 40;  break;
-      case 3: Vx = 0;    Vy = 0;    Wz = 0;    break;
-      case 4: Vx = -10; Vy = 0;    Wz = 0;    break;
-      case 5: Vx = 0;    Vy = -50; Wz = 0;    break;
-      case 6: Vx = 0;    Vy = 0;    Wz = -60; break;
-      case 7: Vx = 0;    Vy = 0;    Wz = 0;    break;
-    }
+      // Increment Vx from -100 to 100
+      case 0:
+        vxValue += 1;
+        if (vxValue > 100) {
+          vxValue = 100;
+          state++;
+        }
+        Vx = vxValue; Vy = 0; Wz = 0;
+        break;
 
-    state++;
-    if (state > 7) state = 0;
+      // Increment Vy from 0 to 100
+      case 1:
+        vyValue += 1;
+        if (vyValue > 100) {
+          vyValue = 100;
+          state++;
+        }
+        Vx = 0; Vy = vyValue; Wz = 0;
+        break;
+
+      // Increment Wz from -100 to 100
+      case 2:
+        wzValue += 1;
+        if (wzValue > 100) {
+          wzValue = 100;
+          state++;
+        }
+        Vx = 0; Vy = 0; Wz = wzValue;
+        break;
+
+      // Reset everything
+      case 3:
+        Vx = 0; Vy = 0; Wz = 0;
+        vxValue = -100; vyValue = 0; wzValue = -100; // reset for next cycle
+        state = 0; // restart
+        break;
+    }
   }
-}
+} 
 
 void printData()
 {
@@ -156,7 +185,7 @@ void sendData(float w1, float w2, float w3, float w4)
       lastBuzzTime = now;
     }
     if (buzzState) {
-      analogWrite(14, 5);
+      analogWrite(14, 10);
     } else {
       analogWrite(14, 0);
     }
