@@ -17,7 +17,7 @@ bool buzzState = false;
 
 void setup() {
   Serial.begin(115200);
-  delay(1000);
+  delay(1000); // Wait PICO to configure serial communication
 
   SPI1.setSCK(10);
   SPI1.setTX(11); // MOSI
@@ -28,6 +28,7 @@ void setup() {
   radio.setChannel(123); 
   radio.setPALevel(RF24_PA_MAX);
   radio.openReadingPipe(0, address);
+  radio.enableDynamicPayloads();
   radio.setDataRate(RF24_250KBPS);
   radio.startListening();    
 }
