@@ -2,17 +2,15 @@
 #include <nRF24L01.h>
 #include <RF24.h>
 
-RF24 radio(9, 10); // CE, CSN (adjust to your wiring)
+RF24 radio(9, 10); // CE, CSN 
 
-const byte address[6] = {'H','E','R','O','E','5'};
+const byte address[6] = {'H','E','R','0','E','S'};
 
-// Robot velocity input (-500 to 500)
 float Vx = 50; // Percent -100% until +100% based on maximum rpm
 float Vy = 50; // Percent -100% until +100% based on maximum rpm
 float Wz = 0; // Percent -100% until +100% based on maximum rpm
 
-// Wheel speeds (RPM target)
-float w1, w2, w3, w4;
+float w1, w2, w3, w4; // Wheel speeds (RPM target)
 
 struct WheelData
 {
@@ -24,23 +22,20 @@ struct WheelData
 
 const float MAX_RPM = 500;
 
+unsigned long lastBuzzTime = 0; // Diconnected Buzzer indicator
+const unsigned long buzzInterval = 200; 
+bool buzzState = false;
+
 void setup()
 {
   Serial.begin(115200);
-
-  if (!radio.begin()) {
-    Serial.println("❌ nRF24 tidak terdeteksi!");
-    while (1)
-      ;
-  } else {
-    Serial.println("✅ nRF24 terdeteksi!");
-  }
-
-  radio.setChannel(90); 
+  pinMode(14, OUTPUT);
+  radio.begin();
+  radio.setChannel(123); 
   radio.setPALevel(RF24_PA_MAX);
   radio.openWritingPipe(address);
-  radio.setDataRate(RF24_2MBPS);
-  radio.stopListening();       // TX mode
+  radio.setDataRate(RF24_250KBPS);
+  radio.stopListening(); // TX mode
 }
 
 void loop()
@@ -50,11 +45,8 @@ void loop()
   sendData(w1, w2, w3, w4);
 }
 
-void inverseKinematics(float Vx, float Vy, float Wz)
+void inverseKinematics(float Vx, float Vy, float Wz)  // +Vy = forward || +Vx = right || +Wz = clockwise
 {
-  // +Vy = forward
-  // +Vx = right
-  // +Wz = clockwise
   w1 = Vy + Vx + Wz;  // front left
   w2 = Vy - Vx - Wz;  // front right
   w3 = Vy + Vx - Wz;  // rear right
@@ -82,14 +74,6 @@ void scaleToRPM()
   w4 *= MAX_RPM;
 }
 
-void applyInputScaling()
-{
-  // convert percent → normalized -1 to 1
-  Vx /= 100.0;
-  Vy /= 100.0;
-  Wz /= 100.0;
-}
-
 void omniControl()
 {
   float vx = Vx / 100.0;
@@ -101,7 +85,7 @@ void omniControl()
   scaleToRPM();
 }
 
-void readInput()
+void readInput() // from controller
 {
   static unsigned long lastChange = 0;
   static int state = 0;
@@ -161,8 +145,20 @@ void sendData(float w1, float w2, float w3, float w4)
 
   if (radio.write(&data, sizeof(data))) {
     printData();
+    rgbLedWrite(RGB_BUILTIN, 0, 10, 0);  // Green RGB Connected
+    analogWrite(14, 0);
   } else {
-    Serial.print("❌ Send failed! ❌ ");
     printData();
+    rgbLedWrite(RGB_BUILTIN, 10, 0, 0); // Red RGB Disconnected    
+    unsigned long now = millis(); // Non-blocking flip-flop buzzer
+    if (now - lastBuzzTime >= buzzInterval) {
+      buzzState = !buzzState;
+      lastBuzzTime = now;
+    }
+    if (buzzState) {
+      analogWrite(14, 5);
+    } else {
+      analogWrite(14, 0);
+    }
   }
 }
