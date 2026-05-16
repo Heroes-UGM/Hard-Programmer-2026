@@ -2,190 +2,445 @@
 #include <Wire.h>
 #include <Adafruit_PWMServoDriver.h>
 
-Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver(0x60);
+Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver(0x40);
+Adafruit_PWMServoDriver pwm1 = Adafruit_PWMServoDriver(0x60);
+// Pin Definitions for DC Motors (M5 & M6)
+#define M5A 15//11  15
+#define M5B 10//10  10
+#define M6A 8//12   12 
+#define M6B 5//9
 
-// Current Pin Definitions for DC Motors
-#define M1A 11  // Arm Motor
-#define M1B 10
-#define M2A 12  // Gripper Motor
-#define M2B 9
-#define M3A 13  // Rear Left (Unused in this sequence)
-#define M3B 8
+#define ASME_SERVO_PIN 3
 
-// --- ASME Servo Settings ---
-#define ASME_SERVO_PIN 2
+// --- KALIBRASI ASME-04 ---
+#define SERVOMIN  102 
+#define SERVOMAX  512 
+#define SERVO_PHYSICAL_MAX 300 
+#define SOFTWARE_LIMIT_MAX 300 
 
-// Servo pulse ranges for 50Hz (20ms period / 4096 steps)
-// Adjust these if your ASME servo doesn't reach full 0 or 180 degrees
-#define SERVOMIN  102 // Minimum pulse length count (roughly 500us)
-#define SERVOMAX  512 // Maximum pulse length count (roughly 2500us)
-#define MAX_ANGLE 180 // Max degree range of your servo
+// --- MANUAL CONTROL TIMER VARIABLES ---a
+unsigned long m5ManualStart = 0;
+unsigned long m6ManualStart = 0;
+bool m5ManualRunning = false;
+bool m6ManualRunning = false;
 
-// Variables for time calculation
-unsigned long startTime = 0;
-bool isMotor1Running = false;
-bool isMotor2Running = false;
+// --- NON-BLOCKING ASME STATE VARIABLES ---
+int currentAsmeAngle = 0;
+int targetAsmeAngle = 0;
+int currentPulse = 102; 
+int targetPulse = 102;
+int stepDir = 1;
+unsigned long lastServoStepTime = 0; 
+
+bool isServoMoving = false;          
+bool isServoWaiting = false;         
+unsigned long servoWaitTimer = 0;    
+const unsigned long SERVO_POST_MOVE_DELAY = 300; 
+
+int customStepDelay = 0; 
+
+// --- NON-BLOCKING SEQUENCE STATE MACHINE ---
+enum SequenceState {
+  STATE_IDLE,
+  
+  // Sequence 1: Grab Put Up (M6 Restored + 45 Degree target)
+  STATE_S1_START,
+  STATE_S1_M5_CCW_PRE,
+  STATE_S1_WAIT_SERVO_90,
+  STATE_S1_M6_CW,
+  STATE_S1_M5_CW_FINAL,
+  STATE_S1_WAIT_SERVO_300,
+
+  // Sequence 2: Arm Down Without Box
+  STATE_S2_START,
+  STATE_S2_M6_CW, 
+  STATE_S2_WAIT_SERVO_90,
+  STATE_S2_WAIT_SERVO_0,
+
+  // Sequence 3: Grab Box on Robot (260 Step)
+  STATE_S3_START,
+  STATE_S3_WAIT_SERVO_300,
+  STATE_S3_M6_CW, 
+  STATE_S3_WAIT_SERVO_260,
+  STATE_S3_WAIT_SERVO_90,
+  STATE_S3_WAIT_SERVO_0,
+
+  // Sequence 4: Place Box
+  STATE_S4_START,
+  STATE_S4_WAIT_SERVO_90,
+  STATE_S4_M5_CCW,
+  STATE_S4_M6_CW, 
+  STATE_S4_M5_CW,
+
+  // Sequence 5: Grab Box Only
+  STATE_S5_START,
+  STATE_S5_M5_CCW_PRE,
+  STATE_S5_WAIT_SERVO_90,
+  STATE_S5_M6_CCW, 
+  STATE_S5_M5_CW_FINAL
+};
+
+SequenceState activeState = STATE_IDLE;
+unsigned long stateTimer = 0; 
+
+// Function Prototypes
+void moveAsmeServoNonBlocking(int targetAngle, int speedOverride = 0);
+void updateAsmeServo();
+void updateSequenceStateMachine();
+void runMotorCW(uint8_t pinA, uint8_t pinB);
+void runMotorCCW(uint8_t pinA, uint8_t pinB);
+void stopMotor(uint8_t pinA, uint8_t pinB);
+void setServoAngleRaw(uint8_t pin, int angle);
+void printCommandMenu();
 
 void setup() {
   Serial.begin(115200);
-  while (!Serial && millis() < 4000);
-
-  Serial.println("Initializing PCA9685...");
-  
   pwm.begin();
   pwm.setOscillatorFrequency(27000000); 
-  
-  // CRITICAL: Must be 50Hz for the Servo to work! 
-  // (DC motors will also run at 50Hz and may hum/buzz, which is normal)
   pwm.setPWMFreq(50);  
+  pwm1.begin();
+  pwm1.setOscillatorFrequency(27000000); 
+  pwm1.setPWMFreq(50);  
 
-  // Ensure DC motors are stopped on startup
-  stopMotor(M1A, M1B);
-  stopMotor(M2A, M2B);
-  stopMotor(M3A, M3B);
+  stopMotor(M5A, M5B);
+  stopMotor(M6A, M6B);
   
-  // Center the ASME servo at startup (90 degrees)
-  setServoAngle(ASME_SERVO_PIN, 0);
+  setServoAngleRaw(ASME_SERVO_PIN, currentAsmeAngle);
   
-  Serial.println("--- Box Gripper System Ready ---");
-  Serial.println("Send 's' for Auto Pick-Up Sequence");
-  Serial.println("--- Manual Arm (M1) ---");
-  Serial.println("1: CW | 2: CCW | 0: Stop");
-  Serial.println("--- Manual Grip (M2) ---");
-  Serial.println("4: CW | 5: CCW | 3: Stop");
-  Serial.println("--- Manual ASME Servo ---");
-  Serial.println("Type 'a' followed by angle (e.g., 'a45' or 'a180')");
+  delay(500);
+  printCommandMenu();
 }
 
 void loop() {
+  updateAsmeServo();
+  updateSequenceStateMachine();
+
   if (Serial.available() > 0) {
     char command = Serial.read();
+    if (command == '\n' || command == '\r' || command == ' ') return; 
 
-    if (command == '\n' || command == '\r' || command == ' ') {
-      return; 
-    }
+    unsigned long now = millis();
 
-    // --- AUTOMATED SEQUENCE ---
-    if (command == 's' || command == 'S') {
-      Serial.println("=== Starting Box Pick-Up Sequence ===");
-      
-      Serial.println("ASME Servo: Moving to 90 degrees...");
-      setServoAngle(ASME_SERVO_PIN, 90);
-      delay(500);
+    switch(command) {
+      // Automatic Sequences
+      case 'j': if (activeState == STATE_IDLE) activeState = STATE_S1_START; break;
+      case 'k': if (activeState == STATE_IDLE) activeState = STATE_S2_START; break;
+      case 'l': if (activeState == STATE_IDLE) activeState = STATE_S3_START; break;
+      case 'm': if (activeState == STATE_IDLE) activeState = STATE_S4_START; break;
+      case 'n': if (activeState == STATE_IDLE) activeState = STATE_S5_START; break;
 
-      Serial.println("M2 (Grip): Opening...");
-      runMotorCW(M2A, M2B);
-      delay(1050); 
-      stopMotor(M2A, M2B);
-      delay(500);
-      
-      Serial.println("M1 (Arm): Lowering...");
-      runMotorCCW(M1A, M1B);
-      delay(2000); 
-      stopMotor(M1A, M1B);
-      delay(500);
-      
-      Serial.println("M2 (Grip): Closing (Grabbing Box)...");
-      runMotorCCW(M2A, M2B);
-      delay(950); 
-      stopMotor(M2A, M2B);
-      delay(250);
-      
-      Serial.println("M1 (Arm): Raising...");
-      runMotorCW(M1A, M1B);
-      delay(2000); 
-      stopMotor(M1A, M1B);
+      // Manual M5 (Gripper/Base)
+      case '1': 
+        runMotorCW(M5A, M5B);  
+        if (!m5ManualRunning) { m5ManualStart = now; m5ManualRunning = true; Serial.println("M5 CW Start"); }
+        break; 
+      case '2': 
+        runMotorCCW(M5A, M5B); 
+        if (!m5ManualRunning) { m5ManualStart = now; m5ManualRunning = true; Serial.println("M5 CCW Start"); }
+        break; 
+      case '0': 
+        stopMotor(M5A, M5B);   
+        if (m5ManualRunning) {
+          Serial.print("M5 Stop. Duration: "); Serial.print(now - m5ManualStart); Serial.println(" ms");
+          m5ManualRunning = false;
+        }
+        break;
 
-      Serial.println("ASME Servo: Delivering to 180 degrees...");
-      setServoAngle(ASME_SERVO_PIN, 180);
-      delay(1000);
+      // Manual M6 (Arm Motor)
+      case '4': 
+        runMotorCW(M6A, M6B);  
+        if (!m6ManualRunning) { m6ManualStart = now; m6ManualRunning = true; Serial.println("M6 CW Start"); }
+        break; 
+      case '5': 
+        runMotorCCW(M6A, M6B); 
+        if (!m6ManualRunning) { m6ManualStart = now; m6ManualRunning = true; Serial.println("M6 CCW Start"); }
+        break; 
+      case '3': 
+        stopMotor(M6A, M6B);   
+        if (m6ManualRunning) {
+          Serial.print("M6 Stop. Duration: "); Serial.print(now - m6ManualStart); Serial.println(" ms");
+          m6ManualRunning = false;
+        }
+        break;
       
-      Serial.println("=== Sequence Complete ===");
-    }
-    
-    // --- MANUAL ARM CONTROL (M1) ---
-    else if (command == '1') {
-      if (!isMotor1Running) { startTime = millis(); isMotor1Running = true; }
-      runMotorCW(M1A, M1B);
-      Serial.println("M1 Arm: Clockwise (CW)");
-    } 
-    else if (command == '2') {
-      if (!isMotor1Running) { startTime = millis(); isMotor1Running = true; }
-      runMotorCCW(M1A, M1B);
-      Serial.println("M1 Arm: Counter-Clockwise (CCW)");
-    } 
-    else if (command == '0') {
-      stopMotor(M1A, M1B);
-      if (isMotor1Running) {
-        Serial.print("M1 Arm: Stopped. | Run Time: ");
-        Serial.print(millis() - startTime);
-        Serial.println(" ms");
-        isMotor1Running = false; 
-      }
-    }
-    
-    // --- MANUAL GRIPPER CONTROL (M2) ---
-    else if (command == '4') {
-      if (!isMotor2Running) { startTime = millis(); isMotor2Running = true; }
-      runMotorCW(M2A, M2B);
-      Serial.println("M2 Grip: Clockwise (CW)");
-    } 
-    else if (command == '5') {
-      if (!isMotor2Running) { startTime = millis(); isMotor2Running = true; }
-      runMotorCCW(M2A, M2B);
-      Serial.println("M2 Grip: Counter-Clockwise (CCW)");
-    } 
-    else if (command == '3') {
-      stopMotor(M2A, M2B);
-      if (isMotor2Running) {
-        Serial.print("M2 Grip: Stopped. | Run Time: ");
-        Serial.print(millis() - startTime);
-        Serial.println(" ms");
-        isMotor2Running = false; 
-      }
-    } 
-    
-    // --- MANUAL ASME SERVO DEGREE CONTROL ---
-    else if (command == 'a' || command == 'A') {
-      int targetAngle = Serial.parseInt(); // Reads the numbers sent immediately after 'a'
-      
-      // Constrain the input so it doesn't try to break the servo
-      targetAngle = constrain(targetAngle, 0, MAX_ANGLE);
-      
-      setServoAngle(ASME_SERVO_PIN, targetAngle);
-      
-      Serial.print("ASME Servo: Moved to ");
-      Serial.print(targetAngle);
-      Serial.println(" degrees.");
-    }
-    
-    else {
-      Serial.println("Invalid command.");
+      // Servo Control
+      case 'a': moveAsmeServoNonBlocking(Serial.parseInt()); break;
+      case 'h': 
+        currentAsmeAngle = constrain(Serial.parseInt(), 0, SOFTWARE_LIMIT_MAX);
+        Serial.print("Angle Synced to: "); Serial.println(currentAsmeAngle);
+        break;
+      case 'x': 
+  // Pindah instan ke sudut atas (misal pulsa 450)
+  pwm1.setPWM(ASME_SERVO_PIN, 0, 450); 
+  Serial.println("Direct Jump Test");
+  break;
+      // Help
+      case '?': printCommandMenu(); break;
     }
   }
 }
 
-// --- Servo Degree Conversion Function ---
+// --- NON-BLOCKING SEQUENCE STATE MACHINE ---
+void updateSequenceStateMachine() {
+  if (activeState == STATE_IDLE) return;
+  unsigned long now = millis();
 
-void setServoAngle(uint8_t pin, int angle) {
-  // Map the degree value (0 to 180) to the PCA9685 pulse lengths
-  uint16_t pulselen = map(angle, 0, MAX_ANGLE, SERVOMIN, SERVOMAX);
-  pwm.setPWM(pin, 0, pulselen);
+  switch (activeState) {
+    // ==========================================
+    // SEQUENCE 1: GRAB PUT UP (Restored M6)
+    // ==========================================
+    case STATE_S1_START:
+      Serial.println("[S1] Starting: M5 CCW pulse");
+      stateTimer = now;
+      runMotorCCW(M5A, M5B);
+      activeState = STATE_S1_M5_CCW_PRE;
+      break;
+
+    case STATE_S1_M5_CCW_PRE:
+      if (now - stateTimer >= 300) {
+        stopMotor(M5A, M5B);
+        moveAsmeServoNonBlocking(90); // Target changed to 45
+        activeState = STATE_S1_WAIT_SERVO_90;
+      }
+      break;
+
+    case STATE_S1_WAIT_SERVO_90:
+      if (!isServoMoving) {
+        stateTimer = now;
+        runMotorCW(M6A, M6B); // Restored M6 Movement
+        activeState = STATE_S1_M6_CW;
+      }
+      break;
+
+    case STATE_S1_M6_CW:
+      if (now - stateTimer >= 525) {
+        stopMotor(M6A, M6B);
+        stateTimer = now;
+        runMotorCW(M5A, M5B);
+        activeState = STATE_S1_M5_CW_FINAL;
+      }
+      break;
+
+    case STATE_S1_M5_CW_FINAL:
+      if (now - stateTimer >= 300) {
+        stopMotor(M5A, M5B);
+        moveAsmeServoNonBlocking(300);
+        activeState = STATE_S1_WAIT_SERVO_300;
+      }
+      break;
+
+    case STATE_S1_WAIT_SERVO_300:
+      if (!isServoMoving) { Serial.println("[S1] Complete"); activeState = STATE_IDLE; }
+      break;
+
+    // --- SEQUENCE 2: Arm Down WO Box ---
+    case STATE_S2_START:
+      stateTimer = now;
+      runMotorCCW(M6A, M6B);
+      activeState = STATE_S2_M6_CW;
+      break;
+    case STATE_S2_M6_CW:
+      if (now - stateTimer >= 500) {
+        stopMotor(M6A, M6B);
+        moveAsmeServoNonBlocking(90);
+        activeState = STATE_S2_WAIT_SERVO_90;
+      }
+      break;
+    case STATE_S2_WAIT_SERVO_90:
+      if (!isServoMoving) {
+        moveAsmeServoNonBlocking(0);
+        activeState = STATE_S2_WAIT_SERVO_0;
+      }
+      break;
+    case STATE_S2_WAIT_SERVO_0:
+      if (!isServoMoving) { Serial.println("[S2] Complete"); activeState = STATE_IDLE; }
+      break;
+
+    // --- SEQUENCE 3: Grab Box on Robot ---
+    case STATE_S3_START:
+      moveAsmeServoNonBlocking(300);
+      activeState = STATE_S3_WAIT_SERVO_300;
+      break;
+    case STATE_S3_WAIT_SERVO_300:
+      if (!isServoMoving) {
+        stateTimer = now;
+        runMotorCW(M6A, M6B);
+        activeState = STATE_S3_M6_CW;
+      }
+      break;
+    case STATE_S3_M6_CW:
+      if (now - stateTimer >= 525) {
+        stopMotor(M6A, M6B);
+        moveAsmeServoNonBlocking(260, 10); // 10ms custom delay
+        activeState = STATE_S3_WAIT_SERVO_260;
+      }
+      break;
+    case STATE_S3_WAIT_SERVO_260:
+      if (!isServoMoving) {
+        moveAsmeServoNonBlocking(90);
+        activeState = STATE_S3_WAIT_SERVO_90;
+      }
+      break;
+    case STATE_S3_WAIT_SERVO_90:
+      if (!isServoMoving) {
+        moveAsmeServoNonBlocking(0);
+        activeState = STATE_S3_WAIT_SERVO_0;
+      }
+      break;
+    case STATE_S3_WAIT_SERVO_0:
+      if (!isServoMoving) { Serial.println("[S3] Complete"); activeState = STATE_IDLE; }
+      break;
+
+    // --- SEQUENCE 4: Place Box ---
+    case STATE_S4_START:
+      moveAsmeServoNonBlocking(90);
+      activeState = STATE_S4_WAIT_SERVO_90;
+      break;
+    case STATE_S4_WAIT_SERVO_90:
+      if (!isServoMoving) {
+        stateTimer = now;
+        runMotorCCW(M5A, M5B);
+        activeState = STATE_S4_M5_CCW;
+      }
+      break;
+    case STATE_S4_M5_CCW:
+      if (now - stateTimer >= 300) {
+        stopMotor(M5A, M5B);
+        stateTimer = now;
+        runMotorCCW(M6A, M6B);
+        activeState = STATE_S4_M6_CW;
+      }
+      break;
+    case STATE_S4_M6_CW:
+      if (now - stateTimer >= 500) {
+        stopMotor(M6A, M6B);
+        stateTimer = now;
+        runMotorCW(M5A, M5B);
+        activeState = STATE_S4_M5_CW;
+      }
+      break;
+    case STATE_S4_M5_CW:
+      if (now - stateTimer >= 250) {
+        stopMotor(M5A, M5B);
+        Serial.println("[S4] Complete");
+        activeState = STATE_IDLE;
+      }
+      break;
+
+    // --- SEQUENCE 5: Grab Box Only ---
+    case STATE_S5_START:
+      stateTimer = now;
+      runMotorCCW(M5A, M5B);
+      activeState = STATE_S5_M5_CCW_PRE;
+      break;
+    case STATE_S5_M5_CCW_PRE:
+      if (now - stateTimer >= 300) {
+        stopMotor(M5A, M5B);
+        moveAsmeServoNonBlocking(90);
+        activeState = STATE_S5_WAIT_SERVO_90;
+      }
+      break;
+    case STATE_S5_WAIT_SERVO_90:
+      if (!isServoMoving) {
+        stateTimer = now;
+        runMotorCW(M6A, M6B);
+        activeState = STATE_S5_M6_CCW;
+      }
+      break;
+    case STATE_S5_M6_CCW:
+      if (now - stateTimer >= 525) {
+        stopMotor(M6A, M6B);
+        stateTimer = now;
+        runMotorCW(M5A, M5B);
+        activeState = STATE_S5_M5_CW_FINAL;
+      }
+      break;
+    case STATE_S5_M5_CW_FINAL:
+      if (now - stateTimer >= 300) {
+        stopMotor(M5A, M5B);
+        Serial.println("[S5] Complete");
+        activeState = STATE_IDLE;
+      }
+      break;
+      
+    default: activeState = STATE_IDLE; break;
+  }
 }
 
-// --- DC Motor Control Functions ---
+// --- CORE NON-BLOCKING SERVO ENGINE ---
+void moveAsmeServoNonBlocking(int targetAngle, int speedOverride) {
+  targetAngle = constrain(targetAngle, 0, SOFTWARE_LIMIT_MAX);
+  if (targetAngle == currentAsmeAngle) return;
+  targetAsmeAngle = targetAngle;
+  customStepDelay = speedOverride;
+  currentPulse = map(currentAsmeAngle, 0, SERVO_PHYSICAL_MAX, SERVOMIN, SERVOMAX);
+  targetPulse  = map(targetAsmeAngle, 0, SERVO_PHYSICAL_MAX, SERVOMIN, SERVOMAX);
+  stepDir = (targetPulse > currentPulse) ? 1 : -1;
+  isServoMoving = true;
+  isServoWaiting = false; 
+}
+
+void updateAsmeServo() {
+  unsigned long currentTime = millis();
+  if (isServoWaiting) {
+    if (currentTime - servoWaitTimer >= SERVO_POST_MOVE_DELAY) {
+      isServoWaiting = false;
+      isServoMoving = false; 
+    }
+    return;
+  }
+  if (!isServoMoving) return; 
+  int tempAngle = map(currentPulse, SERVOMIN, SERVOMAX, 0, SERVO_PHYSICAL_MAX);
+  int stepDelay = (customStepDelay > 0) ? customStepDelay : ((stepDir == -1) ? 25 : ((tempAngle < 120) ? 20 : 25));
+
+  if (currentTime - lastServoStepTime >= (unsigned long)stepDelay) {
+    lastServoStepTime = currentTime;
+    
+    // --- FORCE MAXIMUM TORQUE ---
+    // When going down (stepDir == -1), use tiny steps (1) so gravity doesn't slam it.
+    // When going UP (stepDir == 1) against a load, jump by 5 or 6 units to force maximum power.
+    int stepSize = (stepDir == 1) ? 2 : 1; 
+    
+    int currentJump = min((int)abs(currentPulse - targetPulse), stepSize);
+    currentPulse += (stepDir * currentJump);
+    pwm1.setPWM(ASME_SERVO_PIN, 0, currentPulse);
+    currentAsmeAngle = map(currentPulse, SERVOMIN, SERVOMAX, 0, SERVO_PHYSICAL_MAX);
+    if (currentPulse == targetPulse) {
+      currentAsmeAngle = targetAsmeAngle;
+      isServoWaiting = true;
+      servoWaitTimer = currentTime; 
+    }
+  }
+}
+
+// --- UTILITIES & LEGEND ---
+void printCommandMenu() {
+  Serial.println("\n--- ROBOT COMMAND MENU ---");
+  Serial.println("[j] Seq 1: Grab Put Up (M5 CCW -> S45 -> M6 CW -> M5 CW -> S300)");
+  Serial.println("[k] Seq 2: Arm Down Without Box");
+  Serial.println("[l] Seq 3: Grab Box on Robot (S300 -> M6 CW -> S260 Slow -> S90 -> S0)");
+  Serial.println("[m] Seq 4: Place Box");
+  Serial.println("[n] Seq 5: Grab Box Only");
+  Serial.println("--------------------------");
+  Serial.println("[1] M5 CW  | [2] M5 CCW | [0] M5 STOP (Shows Time)");
+  Serial.println("[4] M6 CW  | [5] M6 CCW | [3] M6 STOP (Shows Time)");
+  Serial.println("[a] + Angle: Move Servo to Angle (e.g. a180)");
+  Serial.println("[h] + Angle: Force Sync Logic Angle (e.g. h0)");
+  Serial.println("[?] Show this menu again");
+  Serial.println("--------------------------\n");
+}
+
+void setServoAngleRaw(uint8_t pin, int angle) {
+  uint16_t pulselen = map(angle, 0, SERVO_PHYSICAL_MAX, SERVOMIN, SERVOMAX);
+  pwm1.setPWM(pin, 0, pulselen);
+}
 
 void runMotorCW(uint8_t pinA, uint8_t pinB) {
-  pwm.setPWM(pinA, 0, 4095); // FULL ON
-  pwm.setPWM(pinB, 0, 0);    // OFF
+  pwm.setPWM(pinA, 0, 3482); pwm.setPWM(pinB, 0, 0); 
 }
-
 void runMotorCCW(uint8_t pinA, uint8_t pinB) {
-  pwm.setPWM(pinA, 0, 0);    // OFF
-  pwm.setPWM(pinB, 0, 4095); // FULL ON
+  pwm.setPWM(pinA, 0, 0); pwm.setPWM(pinB, 0, 3482); 
 }
-
 void stopMotor(uint8_t pinA, uint8_t pinB) {
-  pwm.setPWM(pinA, 0, 0); // OFF
-  pwm.setPWM(pinB, 0, 0); // OFF
+  pwm.setPWM(pinA, 0, 0); pwm.setPWM(pinB, 0, 0); 
 }
