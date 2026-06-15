@@ -19,29 +19,38 @@
    ================= ODOMETRY TOGGLE =======================
    ========================================================= */
 bool USE_DEADWHEELS = true; 
-const float STRAFE_SKEW_FACTOR = 0.0; // Tune this if forward movement causes false strafing
+const float STRAFE_SKEW_FACTOR = 0.1; // Tune this if forward movement causes false strafing
+
 /* =========================================================
    ================= HARDWARE CONFIG =======================
    ========================================================= */
-Adafruit_PWMServoDriver pca40 = Adafruit_PWMServoDriver(0x40);
-Adafruit_PWMServoDriver pca60 = Adafruit_PWMServoDriver(0x60); // Servo PCA
+Adafruit_PWMServoDriver pca40 = Adafruit_PWMServoDriver(0x40); // Wheel Motors PCA
+Adafruit_PWMServoDriver pca60 = Adafruit_PWMServoDriver(0x60); // Mechanism PCA (Servos & DC Motors)
 
+// Wheel Motors (PCA 0x40 Channels)
 #define M1A 12 // Front Left
 #define M1B 13
 #define M2A 7  // Front Right
 #define M2B 6
-#define M3A 14// Rear Right
+#define M3A 14 // Rear Right
 #define M3B 11
 #define M4A 5  // Rear Left
 #define M4B 8
 
+// Auxiliary Mechanisms (PCA 0x60 Channels)
+#define M5A 11 
+#define M5B 10
+#define M6A 12
+#define M6B 9
+
+// Hardware Pin Assignments (Direct Teensy Input/Output)
 Encoder encM1(11, 10); 
 Encoder encM2(8, 9);   
 Encoder encM3(6, 7);   
 Encoder encM4(5, 4);   
 
-Encoder encD1(36, 37); // X (Strafe)
-Encoder encD2(28, 29); // Y (Forward)
+Encoder encD1(36, 37); // X Deadwheel (Strafe)
+Encoder encD2(28, 29); // Y Deadwheel (Forward)
 
 const int frontPneumatic = 27;
 const int backPneumatic  = 26;
@@ -49,24 +58,51 @@ const int backPneumatic  = 26;
 /* =========================================================
    ================= SERVO CONFIGURATION ===================
    ========================================================= */
-#define SERVOMIN  150 
-#define SERVOMAX  600 
+#define SERVOMIN   102 
+#define SERVOMAX   512 
 #define SERVO_FREQ 50 
 
 #define PIN_GRIP 0
 #define PIN_ARM_SPEAR 1
 #define PIN_ARM_BOX 2
+#define ASME_SERVO_PIN 3
 
-int gripOpen  = 120;
-int gripClose = 30;
-int armUp     = 48;
-int armDown   = 135;
+// Calibration Parameters for ASME-04 Servo
+#define ASME_SERVOMIN  102 
+#define ASME_SERVOMAX  512 
+#define SERVO_PHYSICAL_MAX 300 
+#define SOFTWARE_LIMIT_MAX 300
 
-int currentGripAngle = 120;
-int currentArmAngle = 48;
+// --- SPEAR MECHANISM CALIBRATION LIMITS ---
+const int gripOpen  = 155;
+const int gripClose = 65;
+const int armUp     = 10;
+const int armDown   = 105;
+
+// Initialize current tracking angles to match their physical bootup position
+int currentGripAngle = 155; // Matches gripOpen
+int currentArmAngle = 10;   // Matches armUp
+
+// Target destinations (the updater engine will smoothly step towards these)
+int targetGripAngle = 155;  
+int targetArmAngle = 10;    
+
+unsigned long lastBaseServoTime = 0;
+const unsigned long SERVO_STEP_DELAY = 8; // Speed control: 15ms per 1-degree increment
 
 int servoState = 0; 
 unsigned long servoTimer = 0;
+
+// ASME Non-Blocking State Variables
+int currentAsmeAngle = 25;
+int targetAsmeAngle = 0;
+int currentPulse = 102; 
+int targetPulse = 102;
+int stepDir = 1;
+  
+bool isServoMoving = false;          
+unsigned long lastServoStepTime = 0;
+int customStepDelay = 0; 
 
 /* =========================================================
    ================= FEEDBACK (LED & BUZZER) ===============
@@ -83,6 +119,24 @@ unsigned long buzzerEndTime = 0;
 
 enum RobotState { IDLE, FORWARD_BACK, STRAFE, TURNING, STABILIZING, ESTOP, NAV2_DRIVE };
 RobotState currentState = IDLE;
+
+// Multi-Step Non-Blocking Mechanisms Sequences
+enum SequenceState {
+  STATE_IDLE,
+  STATE_S1_START, STATE_S1_M5_TURUN, STATE_S1_ASME_45, STATE_S1_M5_NAIK, STATE_S1_M6_TUTUP, STATE_S1_ASME_208, STATE_S1_M6_BUKA, // Seq 1
+  STATE_S2_START, STATE_S2_ASME_0, STATE_S2_M5_NAIK, // Seq 2
+  STATE_S3_START, STATE_S3_ASME_208, STATE_S3_M5_TURUN, STATE_S3_M6_TUTUP, STATE_S3_ASME_180, STATE_S3_M5_CCW_LONG, // Seq 3
+  STATE_S4_START, STATE_S4_M6_BUKA, STATE_S4_M5_CW_LONG, // Seq 4
+  STATE_S5_START, STATE_S5_M5_TURUN, STATE_S5_ASME_45, STATE_S5_M6_TUTUP, STATE_S5_M5_NAIK, STATE_S5_ASME_0, // Seq 5
+  STATE_S6_START, STATE_S6_ASME_150, STATE_S6_M5_CCW_LONG, STATE_S6_ASME_215 // Seq 6
+};
+
+SequenceState activeState = STATE_IDLE;
+unsigned long stateTimer = 0;
+
+bool isDelayPhase = false;
+unsigned long delayTimer = 0;
+const unsigned long POST_MOVE_DELAY = 500; 
 
 /* =========================================================
    ================= CONSTANTS & GEOMETRY ==================
@@ -131,7 +185,7 @@ int frontPneumaticState = 0;
 int backPneumaticState  = 0;
 
 float w1 = 0, w2 = 0, w3 = 0, w4 = 0; 
-float Kp = 1.2, Ki = 0.3, Kd = 0.05;
+float Kp = 1.8, Ki = 0.02, Kd = 0.1;
 float prevErr1 = 0, prevErr2 = 0, prevErr3 = 0, prevErr4 = 0;
 float integral1 = 0, integral2 = 0, integral3 = 0, integral4 = 0;
 float outRpm1 = 0, outRpm2 = 0, outRpm3 = 0, outRpm4 = 0;
@@ -141,13 +195,13 @@ uint8_t imuIndex = 0;
 float imu_yaw_rad = 0.0;
 float imu_yaw_deg = 0.0;
 float imu_offset_rad = 0.0;
-bool is_imu_offset_initialized = false; // Tracks if the first reading has been captured
+bool is_imu_offset_initialized = false; 
 
 bool eStopActive = false;
 unsigned long settlingStartTime = 0;
 unsigned long last_cmd_vel_time = 0; 
 
-// Auto Sequence Variables
+// Auto Sequence Variables (Drivetrain Base Sequences)
 int autoSequenceState = 0;
 unsigned long autoSequenceTimer = 0;
 int downSequenceState = 0;
@@ -192,8 +246,25 @@ void set_quaternion(float yaw, double* q) {
 }
 
 /* =========================================================
-   ================= SEQUENCES & SERVOS ====================
+   ================= LOW LEVEL MECHANISMS ==================
    ========================================================= */
+void runMotorCW(uint8_t pinA, uint8_t pinB) {
+  pca60.setPWM(pinA, 0, MAX_PWM); pca60.setPWM(pinB, 0, 0); 
+}
+
+void runMotorCCW(uint8_t pinA, uint8_t pinB) {
+  pca60.setPWM(pinA, 0, 0); pca60.setPWM(pinB, 0, MAX_PWM); 
+}
+
+void stopMotor(uint8_t pinA, uint8_t pinB) {
+  pca60.setPWM(pinA, 0, 0); pca60.setPWM(pinB, 0, 0); 
+}
+
+void setServoAngleRaw(uint8_t pin, int angle) {
+  uint16_t pulselen = map(angle, 0, SERVO_PHYSICAL_MAX, ASME_SERVOMAX, ASME_SERVOMIN);
+  pca60.setPWM(pin, 0, pulselen);
+}
+
 void triggerBuzzer(int durationMs) {
   digitalWrite(BUZZER_PIN, HIGH);
   buzzerEndTime = millis() + durationMs;
@@ -217,10 +288,82 @@ void commandForward(float distance) {
 }
 
 void moveServo(uint8_t pin, int targetAngle) {
-  int pulseLength = map(targetAngle, 0, 180, SERVOMIN, SERVOMAX);
-  pca60.setPWM(pin, 0, pulseLength);
-  if (pin == PIN_GRIP) currentGripAngle = targetAngle;
-  if (pin == PIN_ARM_SPEAR) currentArmAngle = targetAngle;
+  targetAngle = constrain(targetAngle, 0, 180);
+  
+  if (pin == PIN_GRIP) {
+    targetGripAngle = targetAngle;
+  }
+  if (pin == PIN_ARM_SPEAR) {
+    targetArmAngle = targetAngle;
+  }
+}
+void MoveServo() {
+  unsigned long now = millis();
+  
+  if (now - lastBaseServoTime >= SERVO_STEP_DELAY) {
+    lastBaseServoTime = now;
+    
+    // --- Smoothly Process Gripper ---
+    if (currentGripAngle != targetGripAngle) {
+      if (currentGripAngle < targetGripAngle) currentGripAngle++;
+      else currentGripAngle--;
+      
+      int pulse = map(currentGripAngle, 0, 180, SERVOMIN, SERVOMAX);
+      pca60.setPWM(PIN_GRIP, 0, pulse);
+    }
+    
+    // --- Smoothly Process Spear Arm ---
+    if (currentArmAngle != targetArmAngle) {
+      if (currentArmAngle < targetArmAngle) currentArmAngle++;
+      else currentArmAngle--;
+      
+      int pulse = map(currentArmAngle, 0, 180, SERVOMIN, SERVOMAX);
+      pca60.setPWM(PIN_ARM_SPEAR, 0, pulse);
+    }
+  }
+}
+
+/* =========================================================
+   ================= SEQUENCES ENGINES =====================
+   ========================================================= */
+void moveAsmeServoNonBlocking(int targetAngle, int speedOverride = 0) {
+  targetAngle = constrain(targetAngle, 0, SOFTWARE_LIMIT_MAX);
+  targetAsmeAngle = targetAngle;
+  customStepDelay = speedOverride;
+  
+  currentPulse = map(currentAsmeAngle, 0, SERVO_PHYSICAL_MAX, ASME_SERVOMAX, ASME_SERVOMIN);
+  targetPulse  = map(targetAsmeAngle, 0, SERVO_PHYSICAL_MAX, ASME_SERVOMAX, ASME_SERVOMIN);
+  
+  stepDir = (targetPulse > currentPulse) ? 1 : -1;
+  isServoMoving = true; 
+  
+  if (currentPulse == targetPulse) {
+    isServoMoving = false; 
+  }
+}
+
+void updateAsmeServo() {
+  if (!isServoMoving) return; 
+  
+  unsigned long currentTime = millis();
+  int tempAngle = map(currentPulse, ASME_SERVOMAX, ASME_SERVOMIN, 0, SERVO_PHYSICAL_MAX);
+  int stepDelay = (customStepDelay > 0) ? customStepDelay : ((stepDir == 1) ? 18 : ((tempAngle < 120) ? 15 : 12));
+
+  if (currentTime - lastServoStepTime >= (unsigned long)stepDelay) {
+    lastServoStepTime = currentTime;
+    
+    int stepSize = 1; 
+    int currentJump = min((int)abs(currentPulse - targetPulse), stepSize);
+    currentPulse += (stepDir * currentJump);
+    pca60.setPWM(ASME_SERVO_PIN, 0, currentPulse);
+    
+    currentAsmeAngle = map(currentPulse, ASME_SERVOMAX, ASME_SERVOMIN, 0, SERVO_PHYSICAL_MAX);
+    
+    if (currentPulse == targetPulse) {
+      currentAsmeAngle = targetAsmeAngle;
+      isServoMoving = false; 
+    }
+  }
 }
 
 void updateSpearServos() {
@@ -228,46 +371,36 @@ void updateSpearServos() {
 
   unsigned long now = millis();
   switch (servoState) {
-    
-    // --- SERVO SPEAR DOWN ---
     case 10:
       moveServo(PIN_ARM_SPEAR, armDown);
-      servoState = 0; // Langsung selesai
+      servoState = 0; 
       break;
-
-    // --- SERVO SPEAR GRAB UP (Tutup Capit lalu Angkat) ---
     case 20:
       moveServo(PIN_GRIP, gripClose);
       servoTimer = now;
       servoState = 21;
       break;
     case 21:
-      if (now - servoTimer > 800) { // Jeda agar capit menutup sempurna
+      if (now - servoTimer > 800) { 
         moveServo(PIN_ARM_SPEAR, armUp);
         servoState = 0;
       }
       break;
-
-    // --- SERVO SPEAR OPEN DOWN (Turun lalu Buka Capit) ---
     case 30:
       moveServo(PIN_ARM_SPEAR, armDown);
       servoTimer = now;
       servoState = 31;
       break;
     case 31:
-      if (now - servoTimer > 1000) { // Jeda agar lengan sampai di bawah
+      if (now - servoTimer > 1000) { 
         moveServo(PIN_GRIP, gripOpen);
         servoState = 0;
       }
       break;
-
-    // --- SERVO SPEAR UP ---
     case 40:
       moveServo(PIN_ARM_SPEAR, armUp);
-      servoState = 0; // Langsung selesai
+      servoState = 0; 
       break;
-
-    // --- WIGGLE / WAKE SEQUENCE (Opsional - Tetap dipertahankan) ---
     case 90:
       {
         int tempGrip = constrain(currentGripAngle + 3, 0, 180);
@@ -284,6 +417,360 @@ void updateSpearServos() {
         servoState = 0;
       }
       break;
+  }
+}
+
+void updateSequenceStateMachine() {
+  if (activeState == STATE_IDLE) return;
+  unsigned long now = millis();
+
+  switch (activeState) {
+    // ==========================================
+    // SEQUENCE 1: Grab Put Up
+    // ==========================================
+    case STATE_S1_START:
+      stateTimer = now;
+      runMotorCCW(M5A, M5B);
+      activeState = STATE_S1_M5_TURUN;
+      break;
+
+    case STATE_S1_M5_TURUN:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 200) {
+          stopMotor(M5A, M5B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        moveAsmeServoNonBlocking(45); 
+        activeState = STATE_S1_ASME_45;
+      }
+      break;
+
+    case STATE_S1_ASME_45:
+      if (!isDelayPhase) {
+        if (!isServoMoving) {
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        stateTimer = now;
+        runMotorCW(M6A, M6B); 
+        activeState = STATE_S1_M6_TUTUP;
+      }
+      break;
+
+    case STATE_S1_M6_TUTUP:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 650) {
+          stopMotor(M6A, M6B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        stateTimer = now;
+        activeState = STATE_S1_M5_NAIK;
+      }
+      break;
+
+    case STATE_S1_M5_NAIK:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 210) {
+          stopMotor(M5A, M5B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        moveAsmeServoNonBlocking(210);
+        activeState = STATE_S1_ASME_208; 
+      }
+      break;
+
+    case STATE_S1_ASME_208:
+      if (!isDelayPhase) {
+        if (!isServoMoving) {
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        stateTimer = now;
+        runMotorCCW(M6A, M6B);
+        activeState = STATE_S1_M6_BUKA;
+      }
+      break;
+
+    case STATE_S1_M6_BUKA:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 411) {
+          stopMotor(M6A, M6B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        activeState = STATE_IDLE; 
+      }
+      break;
+
+    // ==========================================
+    // SEQUENCE 2: Arm Down Without Box
+    // ==========================================
+    case STATE_S2_START:
+      moveAsmeServoNonBlocking(28);
+      activeState = STATE_S2_ASME_0;
+      break;
+
+    case STATE_S2_ASME_0:
+      if (!isDelayPhase) {
+        if (!isServoMoving) {
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        stateTimer = now;
+        runMotorCW(M5A, M5B);
+        activeState = STATE_S2_M5_NAIK;
+      }
+      break;
+
+    case STATE_S2_M5_NAIK:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 185) {
+          stopMotor(M5A, M5B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        activeState = STATE_IDLE; 
+      }
+      break;
+
+    // ==========================================
+    // SEQUENCE 3: Grab Box on Robot
+    // ==========================================
+    case STATE_S3_START:
+      moveAsmeServoNonBlocking(220);
+      activeState = STATE_S3_ASME_208;
+      break;
+
+    case STATE_S3_ASME_208:
+      if (!isDelayPhase) {
+        if (!isServoMoving) {
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        stateTimer = now;
+        runMotorCCW(M5A, M5B);
+        activeState = STATE_S3_M5_TURUN;
+      }
+      break;
+
+    case STATE_S3_M5_TURUN:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 200) {
+          stopMotor(M5A, M5B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        stateTimer = now;
+        runMotorCW(M6A, M6B);
+        activeState = STATE_S3_M6_TUTUP;
+      }
+      break;
+
+    case STATE_S3_M6_TUTUP:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 650) {
+          stopMotor(M6A, M6B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        moveAsmeServoNonBlocking(200);
+        activeState = STATE_S3_ASME_180;
+      }
+      break;
+
+    case STATE_S3_ASME_180:
+      if (!isDelayPhase) {
+        if (!isServoMoving) {
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        stateTimer = now;
+        runMotorCCW(M5A, M5B);
+        activeState = STATE_S3_M5_CCW_LONG;
+      }
+      break;
+
+    case STATE_S3_M5_CCW_LONG:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 1250) {
+          stopMotor(M5A, M5B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        activeState = STATE_IDLE; 
+      }
+      break;
+
+    // ==========================================
+    // SEQUENCE 4: Place Box from up
+    // ==========================================
+    case STATE_S4_START:
+      stateTimer = now;
+      runMotorCCW(M6A, M6B);
+      activeState = STATE_S4_M6_BUKA;
+      break;
+
+    case STATE_S4_M6_BUKA:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 411) {
+          stopMotor(M6A, M6B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        stateTimer = now;
+        runMotorCW(M5A, M5B);
+        activeState = STATE_S4_M5_CW_LONG;
+      }
+      break;
+
+    case STATE_S4_M5_CW_LONG:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 1220) {
+          stopMotor(M5A, M5B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        activeState = STATE_IDLE;
+      }
+      break;
+
+    // ==========================================
+    // SEQUENCE 5: Grab Box Only
+    // ==========================================
+    case STATE_S5_START:
+      stateTimer = now;
+      runMotorCCW(M5A, M5B);
+      activeState = STATE_S5_M5_TURUN;
+      break;
+
+    case STATE_S5_M5_TURUN:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 200) {
+          stopMotor(M5A, M5B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        moveAsmeServoNonBlocking(45);
+        activeState = STATE_S5_ASME_45;
+      }
+      break;
+
+    case STATE_S5_ASME_45:
+      if (!isDelayPhase) {
+        if (!isServoMoving) {
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        stateTimer = now;
+        runMotorCW(M6A, M6B);
+        activeState = STATE_S5_M6_TUTUP;
+      }
+      break;
+
+    case STATE_S5_M6_TUTUP:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 650) {
+          stopMotor(M6A, M6B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        stateTimer = now;
+        runMotorCW(M5A, M5B);
+        activeState = STATE_S5_M5_NAIK;
+      }
+      break;
+
+    case STATE_S5_M5_NAIK:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 185) {
+          stopMotor(M5A, M5B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        moveAsmeServoNonBlocking(28);
+        activeState = STATE_S5_ASME_0;
+      }
+      break;
+      
+    case STATE_S5_ASME_0:
+      if (!isDelayPhase) {
+        if (!isServoMoving) {
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        activeState = STATE_IDLE;
+      }
+      break;
+
+    // ==========================================
+    // SEQUENCE 6: Prepare Box From Down
+    // ==========================================
+    case STATE_S6_START:
+      moveAsmeServoNonBlocking(150);
+      activeState = STATE_S6_ASME_150;
+      break;
+
+    case STATE_S6_ASME_150:
+      if (!isDelayPhase) {
+        if (!isServoMoving) {
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        stateTimer = now;
+        runMotorCCW(M5A, M5B);
+        activeState = STATE_S6_M5_CCW_LONG;
+      }
+      break;
+
+    case STATE_S6_M5_CCW_LONG:
+      if (!isDelayPhase) {
+        if (now - stateTimer >= 850) {
+          stopMotor(M5A, M5B);
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        moveAsmeServoNonBlocking(215);
+        activeState = STATE_S6_ASME_215;
+      }
+      break;
+
+    case STATE_S6_ASME_215:
+      if (!isDelayPhase) {
+        if (!isServoMoving) {
+          isDelayPhase = true; delayTimer = now;
+        }
+      } else if (now - delayTimer >= POST_MOVE_DELAY) {
+        isDelayPhase = false;
+        activeState = STATE_IDLE;
+      }
+      break;
+
+    default: activeState = STATE_IDLE; break;
   }
 }
 
@@ -355,7 +842,7 @@ void cmd_vel_callback(const void * msgin) {
   const geometry_msgs__msg__Twist * msg = (const geometry_msgs__msg__Twist *)msgin;
   cmd_vx = -msg->linear.y * 100.0;  // +y_input → strafe right
   cmd_vy = msg->linear.x * 100.0;  // +x_input → forward
-  cmd_wz = msg->angular.z * 100.0; // verify CCW sign separately
+  cmd_wz = msg->angular.z * 100.0; 
   last_cmd_vel_time = millis(); 
 }
 
@@ -363,48 +850,57 @@ void fsm_callback(const void * msgin) {
   const std_msgs__msg__Int32 * msg = (const std_msgs__msg__Int32 *)msgin;
   int cmd = msg->data;
   
-  // --- PERINTAH PNEUMATICS ---
-  if (cmd == 10) { 
-    digitalWrite(frontPneumatic, HIGH); // Front ON
-  } else if (cmd == 11) { 
-    digitalWrite(frontPneumatic, LOW);  // Front OFF
-  } else if (cmd == 12) { 
-    digitalWrite(backPneumatic, HIGH);  // Back ON
-  } else if (cmd == 13) { 
-    digitalWrite(backPneumatic, LOW);   // Back OFF
-  } else if (cmd == 14) { 
-    digitalWrite(frontPneumatic, HIGH); // Both ON
-    digitalWrite(backPneumatic, HIGH);
-  } else if (cmd == 15) { 
-    digitalWrite(frontPneumatic, LOW);  // Both OFF
-    digitalWrite(backPneumatic, LOW);
-  } 
+  // Pneumatics Control
+  if      (cmd == 10) { digitalWrite(frontPneumatic, HIGH); } 
+  else if (cmd == 11) { digitalWrite(frontPneumatic, LOW);  } 
+  else if (cmd == 12) { digitalWrite(backPneumatic, HIGH);  } 
+  else if (cmd == 13) { digitalWrite(backPneumatic, LOW);   } 
+  else if (cmd == 14) { digitalWrite(frontPneumatic, HIGH); digitalWrite(backPneumatic, HIGH); } 
+  else if (cmd == 15) { digitalWrite(frontPneumatic, LOW);  digitalWrite(backPneumatic, LOW);  } 
   
-  // --- ODOMETRY ---
-  else if (cmd == 20) { 
-    zeroOdometry();
-  } 
+  // Odometry Re-zero
+  else if (cmd == 20) { zeroOdometry(); } 
   
-  // --- PERINTAH SERVO SPEAR ---
-  else if (cmd == 30) { // Perintah: Spear Down
-    if (servoState == 0) servoState = 10;
-  } else if (cmd == 31) { // Perintah: Spear Grab Up
-    if (servoState == 0) servoState = 20;
-  } else if (cmd == 32) { // Perintah: Spear Open Down
-    if (servoState == 0) servoState = 30;
-  } else if (cmd == 33) { // Perintah: Spear Up
-    if (servoState == 0) servoState = 40;
-  } else if (cmd == 34) { // Perintah: Wiggle
-    if (servoState == 0) servoState = 90;
+  // Base Servo Routines
+  else if (cmd == 30) { if (servoState == 0) servoState = 10; } 
+  else if (cmd == 31) { if (servoState == 0) servoState = 20; } 
+  else if (cmd == 32) { if (servoState == 0) servoState = 30; } 
+  else if (cmd == 33) { if (servoState == 0) servoState = 40; } 
+  else if (cmd == 34) { if (servoState == 0) servoState = 90; }
+  
+  // Autonomous Drive Sequence
+  else if (cmd == 40) { if (!eStopActive && autoSequenceState == 0) autoSequenceState = 1; } 
+  
+  // Mechanisms Sequences Execution (From Second Script)
+  else if (cmd == 51) { if (activeState == STATE_IDLE) { activeState = STATE_S1_START; isDelayPhase = false; } }
+  else if (cmd == 52) { if (activeState == STATE_IDLE) { activeState = STATE_S2_START; isDelayPhase = false; } }
+  else if (cmd == 53) { if (activeState == STATE_IDLE) { activeState = STATE_S3_START; isDelayPhase = false; } }
+  else if (cmd == 54) { if (activeState == STATE_IDLE) { activeState = STATE_S4_START; isDelayPhase = false; } }
+  else if (cmd == 55) { if (activeState == STATE_IDLE) { activeState = STATE_S5_START; isDelayPhase = false; } }
+  else if (cmd == 56) { if (activeState == STATE_IDLE) { activeState = STATE_S6_START; isDelayPhase = false; } }
+  
+  // Mechanism Manual Motor Controls
+  else if (cmd == 60) { stopMotor(M5A, M5B);   }
+  else if (cmd == 61) { runMotorCW(M5A, M5B);  }
+  else if (cmd == 62) { runMotorCCW(M5A, M5B); }
+  else if (cmd == 70) { stopMotor(M6A, M6B);   }
+  else if (cmd == 71) { runMotorCW(M6A, M6B);  }
+  else if (cmd == 72) { runMotorCCW(M6A, M6B); }
+  
+  // Dynamic ASME Servo Multi-parameter Range Passing
+  else if (cmd >= 1000 && cmd <= 1300) { moveAsmeServoNonBlocking(cmd - 1000); } // 1000-1300 maps to 0-300 Deg
+  else if (cmd >= 2000 && cmd <= 2300) {                                         // 2000-2300 maps to Force Sync Logic
+    currentAsmeAngle = constrain(cmd - 2000, 0, SOFTWARE_LIMIT_MAX);
   }
   
-  // --- PERINTAH AUTO SEQUENCE ---
-  else if (cmd == 40) { 
-    if (!eStopActive && autoSequenceState == 0) autoSequenceState = 1;
-  } 
-  
+  // System Emergency Stop
   else if (cmd == 99) { 
-    eStopActive = !eStopActive;
+    eStopActive = !eStopActive; 
+    if(eStopActive) {
+      activeState = STATE_IDLE;
+      stopMotor(M5A, M5B);
+      stopMotor(M6A, M6B);
+    }
   }
   
   triggerBuzzer(50);
@@ -413,10 +909,9 @@ void fsm_callback(const void * msgin) {
 void timer_callback(rcl_timer_t * timer, int64_t last_call_time) {
   RCLC_UNUSED(last_call_time);
   if (timer != NULL) {
-
-    int64_t time_ms = rmw_uros_epoch_millis();
-    odom_msg.header.stamp.sec = time_ms / 1000;
-    odom_msg.header.stamp.nanosec = (time_ms % 1000) * 1000000;
+    int64_t time_ns = rmw_uros_epoch_nanos();
+    odom_msg.header.stamp.sec = time_ns / 1000000000LL;
+    odom_msg.header.stamp.nanosec = time_ns % 1000000000LL;
     
     odom_msg.pose.pose.position.x = odom_x;
     odom_msg.pose.pose.position.y = odom_y;
@@ -451,24 +946,24 @@ void updateLEDs() {
     }
     else if (currentState == NAV2_DRIVE) {
       uint8_t wave = beatsin8(40, 50, 255);
-      fill_solid(leds, NUM_LEDS, CHSV(160, 255, wave)); // Cyan wave saat disetir Nav2
+      fill_solid(leds, NUM_LEDS, CHSV(160, 255, wave)); 
     }
     else if (currentState == IDLE) {
       uint8_t breath = beatsin8(20, 60, 255); 
-      fill_solid(leds, NUM_LEDS, CHSV(96, 255, breath)); // Hijau bernapas
+      fill_solid(leds, NUM_LEDS, CHSV(96, 255, breath)); 
     } 
     else if (currentState == FORWARD_BACK) {
-      fill_solid(leds, NUM_LEDS, CRGB::Blue); // Biru solid
+      fill_solid(leds, NUM_LEDS, CRGB::Blue); 
     }
     else if (currentState == STRAFE) {
-      fill_solid(leds, NUM_LEDS, CRGB::Yellow); // Kuning solid
+      fill_solid(leds, NUM_LEDS, CRGB::Yellow); 
     }
     else if (currentState == TURNING) {
-      fill_solid(leds, NUM_LEDS, CRGB::Purple); // Ungu solid
+      fill_solid(leds, NUM_LEDS, CRGB::Purple); 
     }
     else if (currentState == STABILIZING) {
       uint8_t pulse = beatsin8(90, 100, 255); 
-      fill_solid(leds, NUM_LEDS, CHSV(32, 255, pulse)); // Orange berdenyut
+      fill_solid(leds, NUM_LEDS, CHSV(32, 255, pulse)); 
     }
     FastLED.show();
   }
@@ -486,26 +981,20 @@ void processIMU() {
         uint8_t sum = 0;
         for (int i = 0; i < 10; i++) sum += imuBuffer[i];
         
-        // Check checksum and verify it's the Angle packet (0x53)
         if (sum == imuBuffer[10] && imuBuffer[1] == 0x53) {
           short yaw_raw = (short)((imuBuffer[7] << 8) | imuBuffer[6]);
           imu_yaw_deg = (yaw_raw / 32768.0f) * 180.0f;
           float raw_yaw_rad = imu_yaw_deg * (PI / 180.0f);
 
-          // 1. Lock in the baseline offset on the very first valid packet
           if (!is_imu_offset_initialized) {
             imu_offset_rad = raw_yaw_rad;
             is_imu_offset_initialized = true;
           }
 
-          // 2. Calculate relative yaw (Current absolute heading minus boot heading)
           float relative_yaw = raw_yaw_rad - imu_offset_rad;
-
-          // 3. Constrain the relative yaw angle between -PI and +PI (Anggular Wrapping)
           while (relative_yaw >  PI) relative_yaw -= 2.0 * PI;
           while (relative_yaw < -PI) relative_yaw += 2.0 * PI;
 
-          // 4. Assign the cleanly zeroed angle to your global state variables
           imu_yaw_rad = relative_yaw; 
         }
       }
@@ -518,30 +1007,23 @@ void readEncodersAndFuse() {
   unsigned long deltaTime = currentTime - lastEncoderTime;
 
   if (deltaTime >= INTERVAL) {
-    // 1. ALWAYS Read all sensors to calculate Deltas
     long posM1 = encM1.read(); long posM2 = encM2.read();
     long posM3 = encM3.read(); long posM4 = encM4.read();
     long d1 = encD1.read();    long d2 = encD2.read();
     
-    // Calculate raw differences
     long dm1 = posM1 - lastPosM1; long dm2 = posM2 - lastPosM2;
     long dm3 = posM3 - lastPosM3; long dm4 = posM4 - lastPosM4;
     long dd1 = d1 - lastD1;       long dd2 = d2 - lastD2;
 
-    // IMPORTANT: Sync "last" variables IMMEDIATELY.
-    // This ensures that when deadwheels touch the ground again, 
-    // dd1 and dd2 start from 0 relative to that exact moment.
     lastPosM1 = posM1; lastPosM2 = posM2;
     lastPosM3 = posM3; lastPosM4 = posM4;
     lastD1 = d1; lastD2 = d2;
 
-    // 2. RPM Calculation (For Motor PID feedback)
     rpmM1 = ((float)dm1 / MTICKS_PER_REV) * (60000.0 / deltaTime);
     rpmM2 = ((float)dm2 / MTICKS_PER_REV) * (60000.0 / deltaTime);
     rpmM3 = ((float)dm3 / MTICKS_PER_REV) * (60000.0 / deltaTime);
     rpmM4 = ((float)dm4 / MTICKS_PER_REV) * (60000.0 / deltaTime);
 
-    // 3. Track Orientation (Always use IMU for Yaw)
     odom_theta = imu_yaw_rad; 
     float dTheta = odom_theta - prev_imu_yaw_rad;
     while (dTheta >  PI) dTheta -= 2.0 * PI;
@@ -551,34 +1033,24 @@ void readEncodersAndFuse() {
     float dX_forward = 0.0;
     float dY_left = 0.0;
 
-    // Check if pneumatics are active (DigitalRead works on Output pins)
     bool pneumaticsDeployed = digitalRead(frontPneumatic) || digitalRead(backPneumatic);
 
     if (USE_DEADWHEELS && !pneumaticsDeployed) {
-      // MODE A: Deadwheels (Precision tracking)
       float rawStrafe  = dd1 * DEAD_SCALE; 
       float rawForward = dd2 * DEAD_SCALE; 
 
-      // Mechanical Cross-talk Correction
       rawStrafe -= (rawForward * STRAFE_SKEW_FACTOR);
-
-      // Convert to local robot frame (compensating for rotation while moving)
       dX_forward = rawForward - (dTheta * DW_OFFSET_Y); 
       dY_left    = -(rawStrafe - (dTheta * DW_OFFSET_X)); 
     } 
     else {
-      // MODE B: Motor Fallback (Pneumatics are on or deadwheels disabled)
       float dist_FL = dm1 * MOTOR_SCALE; float dist_FR = dm2 * MOTOR_SCALE;
       float dist_RR = dm3 * MOTOR_SCALE; float dist_RL = dm4 * MOTOR_SCALE;
       
-      // Kinematics for Mecanum Change
       dX_forward = ( dist_FL + dist_FR + dist_RL + dist_RR) / 4.0;
       dY_left    = ( dist_FL - dist_FR - dist_RL + dist_RR) / 4.0;
     }
 
-    // 4. Update Global Position
-    // We add the DELTA to the existing odom_x/y. 
-    // This ensures the transition is "seamless" or "bumpless".
     odom_x += dX_forward * cos(odom_theta) - dY_left * sin(odom_theta);
     odom_y += dX_forward * sin(odom_theta) + dY_left * cos(odom_theta);
     
@@ -600,11 +1072,11 @@ void positionController() {
   float localErrX = errX * cos(odom_theta) + errY * sin(odom_theta);
   float localErrY = -errX * sin(odom_theta) + errY * cos(odom_theta);
 
-  float Kp_pos = 45.0;  
-  float Kp_ang = 50.0;  
+  float Kp_pos = 150.0;  
+  float Kp_ang = 180.0;  
   
-  float target_Vy = localErrX * Kp_pos;  // Internal Vy is Forward
-  float target_Vx = -localErrY * Kp_pos; // Internal Vx is Right (so negative Left)
+  float target_Vy = localErrX * Kp_pos; 
+  float target_Vx = -localErrY * Kp_pos; 
   float target_Wz = errT * Kp_ang;
 
   float SPEED_LIMIT = 85.0; 
@@ -621,25 +1093,34 @@ void positionController() {
   }
   target_Wz = constrain(target_Wz, -dynamic_speed_limit, dynamic_speed_limit);
 
-  if (distanceErr < 0.02 && abs(errT) < 0.03) { 
-     currentState = IDLE;
-     target_Vx = 0; target_Vy = 0; target_Wz = 0;
-     settlingStartTime = 0;
+  if (distanceErr < 0.01 && abs(errT) < (0.9 * (PI / 180.0))) { 
+      currentState = IDLE;
+      target_Vx = 0; target_Vy = 0; target_Wz = 0;
+      settlingStartTime = 0;
   } 
-  else if (distanceErr < 0.08 && abs(errT) < 0.1) {
-     currentState = STABILIZING;
-     if (settlingStartTime == 0) settlingStartTime = millis();
-     else if (millis() - settlingStartTime > 1500) {
-        target_x = odom_x; target_y = odom_y; target_theta = odom_theta;
-        target_Vx = 0; target_Vy = 0; target_Wz = 0;
-        currentState = IDLE;
-     }
+  else if (distanceErr < 0.015 && abs(errT) < (1.5 * (PI / 180.0))) {
+      currentState = STABILIZING;
+      if (settlingStartTime == 0) settlingStartTime = millis();
+      else if (millis() - settlingStartTime > 600) { 
+         target_x = odom_x; 
+         target_y = odom_y; 
+         target_theta = odom_theta;
+         target_Vx = 0; target_Vy = 0; target_Wz = 0;
+         currentState = IDLE;
+      }
   } 
   else {
      settlingStartTime = 0;
+     if (abs(target_Wz) > abs(target_Vx) && abs(target_Wz) > abs(target_Vy)) {
+        currentState = TURNING;
+     } else if (abs(target_Vx) > abs(target_Vy)) {
+        currentState = STRAFE;
+     } else {
+        currentState = FORWARD_BACK;
+     }
   }
 
-  float ACCEL_STEP = 3.0; 
+  float ACCEL_STEP = 4.0; 
   auto rampSpeed = [](float current, float target, float step) {
       if (current < target) return min(current + step, target);
       if (current > target) return max(current - step, target);
@@ -729,29 +1210,20 @@ void outputMotors() {
    ================= SETUP & MAIN LOOP =====================
    ========================================================= */
 void setup() {
-
-  delay(2000);//stabilisasi tengangan sebelum koneksi
+  delay(2000);
   set_microros_transports(); 
 
-// ==========================================================
-  // Tunggu Jetson membuka port serial, MAKSIMAL selama 3 detik.
-  // Jika lewat 3 detik tidak ada yang buka port, Teensy tetap lanjut (tidak hang).
   unsigned long serialWait = millis();
   while (!Serial && (millis() - serialWait < 3000)) { 
     delay(10); 
   }
-  delay(500); // Ekstra jeda
-  // Beri jeda sedikit agar agent Jetson benar-benar siap
+  delay(500); 
 
   Serial6.begin(IMU_BAUD_RATE); 
   Wire.begin(); Wire.setClock(400000); 
 
   FastLED.addLeds<LED_TYPE, LED_PIN, COLOR_ORDER>(leds, NUM_LEDS).setCorrection(TypicalLEDStrip);
-  
-  // TAMBAHKAN BARIS INI: Batasi arus maksimal ke 500mA (0.5A) 
-  // FastLED otomatis akan meredupkan LED jika tarikan arusnya melebihi 500mA
   FastLED.setMaxPowerInVoltsAndMilliamps(5, 500); 
-  
   FastLED.setBrightness(BRIGHTNESS); 
   FastLED.clear(); FastLED.show();
 
@@ -763,11 +1235,21 @@ void setup() {
   pca60.begin();
   pca60.setOscillatorFrequency(27000000); 
   pca60.setPWMFreq(SERVO_FREQ);  
+  
+  // Base Servo Initialization
   moveServo(PIN_GRIP, gripOpen);
   moveServo(PIN_ARM_SPEAR, armUp);
   
-  pinMode(frontPneumatic, OUTPUT); pinMode(backPneumatic, OUTPUT);
+  // ASME Servo Initialization
+  setServoAngleRaw(ASME_SERVO_PIN, currentAsmeAngle);
   
+  // Aux DC Motors Safe Mode Initialization
+  stopMotor(M5A, M5B);
+  stopMotor(M6A, M6B);
+  
+  pinMode(frontPneumatic, OUTPUT); pinMode(backPneumatic, OUTPUT);
+  digitalWrite(frontPneumatic, LOW); digitalWrite(backPneumatic, LOW);
+
   unsigned long bootWait = millis();
   while(millis() - bootWait < 1500) { processIMU(); }
   odom_theta = imu_yaw_rad; target_theta = imu_yaw_rad; 
@@ -782,33 +1264,35 @@ void setup() {
     FastLED.show();
     delay(100);
   }
-  // Sync Teensy clock with the Agent
   rmw_uros_sync_session(1000);
   fill_solid(leds, NUM_LEDS, CRGB::Green);
   FastLED.show();
   delay(500);
 
-// Initialize micro-ROS structural entities
   allocator = rcl_get_default_allocator();
   RCCHECK(rclc_support_init(&support, 0, NULL, &allocator));
   RCCHECK(rclc_node_init_default(&node, "teensy_base_node", "", &support));
 
-  // --- FIXED TOPICS DICTIONARY ---
   RCCHECK(rclc_publisher_init_default(&odom_pub, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(nav_msgs, msg, Odometry), "/teensy_odom_raw"));
   RCCHECK(rclc_subscription_init_default(&cmd_vel_sub, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist), "/cmd_vel"));
   RCCHECK(rclc_subscription_init_default(&fsm_sub, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32), "/fsm_command"));
   RCCHECK(rclc_timer_init_default(&timer, &support, RCL_MS_TO_NS(20), timer_callback));
-    odom_msg.header.frame_id.data = (char * ) "odom";
-    odom_msg.header.frame_id.size = strlen(odom_msg.header.frame_id.data);
-    odom_msg.header.frame_id.capacity = odom_msg.header.frame_id.size + 1;
+  
+  odom_msg.header.frame_id.data = (char * ) "odom";
+  odom_msg.header.frame_id.size = strlen(odom_msg.header.frame_id.data);
+  odom_msg.header.frame_id.capacity = odom_msg.header.frame_id.size + 1;
 
-    odom_msg.child_frame_id.data = (char * ) "base_link";
-    odom_msg.child_frame_id.size = strlen(odom_msg.child_frame_id.data);
-    odom_msg.child_frame_id.capacity = odom_msg.child_frame_id.size + 1;
+  odom_msg.child_frame_id.data = (char * ) "base_link";
+  odom_msg.child_frame_id.size = strlen(odom_msg.child_frame_id.data);
+  odom_msg.child_frame_id.capacity = odom_msg.child_frame_id.size + 1;
+  
   RCCHECK(rclc_executor_init(&executor, &support.context, 3, &allocator)); 
   RCCHECK(rclc_executor_add_subscription(&executor, &cmd_vel_sub, &twist_msg, &cmd_vel_callback, ON_NEW_DATA));
   RCCHECK(rclc_executor_add_subscription(&executor, &fsm_sub, &fsm_msg, &fsm_callback, ON_NEW_DATA));
   RCCHECK(rclc_executor_add_timer(&executor, &timer));
+
+  const int timeout_ms = 1000;
+  if (rmw_uros_sync_session(timeout_ms)==RMW_RET_OK){ }
 }
 
 void loop() {
@@ -822,32 +1306,43 @@ void loop() {
     Vx = 0; Vy = 0; Wz = 0;
     current_Vx = 0; current_Vy = 0; current_Wz = 0;
   } 
-  else if (millis() - last_cmd_vel_time < 500) {
+  else if (millis() - last_cmd_vel_time < 100) {
 
-    // Reset PID state on mode entry to prevent spike
-    if (currentState != NAV2_DRIVE) {
-      integral1 = integral2 = integral3 = integral4 = 0;
-      prevErr1  = prevErr2  = prevErr3  = prevErr4  = 0;
-      current_Vx = 0; current_Vy = 0; current_Wz = 0; // start ramp from 0
+    if (cmd_vx == 0.0f && cmd_vy == 0.0f && cmd_wz == 0.0f) {
+      if (currentState == NAV2_DRIVE) {
+        integral1 = integral2 = integral3 = integral4 = 0;
+        prevErr1  = prevErr2  = prevErr3  = prevErr4  = 0;
+        current_Vx = 0; current_Vy = 0; current_Wz = 0;
+      }
+      positionController();
+    } 
+    else {
+      if (currentState != NAV2_DRIVE) {
+        integral1 = integral2 = integral3 = integral4 = 0;
+        prevErr1  = prevErr2  = prevErr3  = prevErr4  = 0;
+        current_Vx = 0; current_Vy = 0; current_Wz = 0; 
+      }
+
+      currentState = NAV2_DRIVE;
+      Vx = cmd_vx;
+      Vy = cmd_vy;
+      Wz = cmd_wz;
+
+      float ACCEL_STEP = 3.0;
+      current_Vx += constrain(Vx - current_Vx, -ACCEL_STEP, ACCEL_STEP);
+      current_Vy += constrain(Vy - current_Vy, -ACCEL_STEP, ACCEL_STEP);
+      current_Wz += constrain(Wz - current_Wz, -ACCEL_STEP, ACCEL_STEP);
+
+      Vx = current_Vx;
+      Vy = current_Vy;
+      Wz = current_Wz;
+
+      target_x = odom_x;
+      target_y = odom_y;
+      target_theta = odom_theta;
     }
-
-    currentState = NAV2_DRIVE;
-    Vx = cmd_vx;
-    Vy = cmd_vy;
-    Wz = cmd_wz;
-
-    // Add ramp so velocity doesn't jump instantly (ACCEL_STEP matches positionController)
-    float ACCEL_STEP = 3.0;
-    current_Vx += constrain(Vx - current_Vx, -ACCEL_STEP, ACCEL_STEP);
-    current_Vy += constrain(Vy - current_Vy, -ACCEL_STEP, ACCEL_STEP);
-    current_Wz += constrain(Wz - current_Wz, -ACCEL_STEP, ACCEL_STEP);
-
-    target_x = odom_x;
-    target_y = odom_y;
-    target_theta = odom_theta;
   } 
   else {
-    // Transitioning FROM NAV2_DRIVE: reset PID to avoid handoff spike
     if (currentState == NAV2_DRIVE) {
       integral1 = integral2 = integral3 = integral4 = 0;
       prevErr1  = prevErr2  = prevErr3  = prevErr4  = 0;
@@ -860,7 +1355,13 @@ void loop() {
   pidCalculation();           
   outputMotors();             
   
+  // Non-blocking Concurrent Mechanisms Updates
+  updateAsmeServo();
+  updateSequenceStateMachine();
+
   updateSpearServos();
+  MoveServo();
+  
   updateAutoSequence();
   updateDownSequence();
   
