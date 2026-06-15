@@ -12,26 +12,32 @@
 //===================================
 #define CE_PIN   4  
 #define CSN_PIN  5  
-#define BUZZER_PIN 21
+#define BUZZER_PIN 22
+#define LED_PIN 25
 RF24 radio(CE_PIN, CSN_PIN);
 const byte address[6] = {'H','E','R','0','E','S'};
 
 struct __attribute__((packed)) WheelData {
-  float w1;
-  float w2;
-  float w3;
-  float w4;
-  float w5; 
-  int auxCommand; 
+  float w1;         // 4 bytes
+  float w2;         // 4 bytes
+  float w3;         // 4 bytes
+  float w4;         // 4 bytes
+  float w5;         // 4 bytes
+  float w6;         // 4 bytes
+  int16_t pwm7;       // 2 bytes 
+  int16_t pwm9;       // 2 bytes 
+  int16_t auxCommand; // 2 bytes 
+  // Total Payload Size: 30 bytes (Safely under 32-byte max)
 };
 WheelData dataToSend;
 
 //===================================
-float maxRpm = 425.0; 
-bool pidToggleState = false; 
-bool customMovementActive = false; // Tracks Circle button mode (Rotation)
-bool servoToggleState = false;     // Tracks Cross (X) button mode (Servo)
-
+float maxRpm = 250.0; 
+bool pidToggleState = true;        // true = 99, false = 98 (Starts at 99)
+bool customMovementActive = false; // Tracks L3 button mode (Rotation)
+int crossCycleState = 0;           // 3-Way Cycle Tracker: 0, 1, or 2
+bool squareToggleState = false;    // false = 2, true = 3 (Starts at 2)
+bool flashToggleState = false;     // false = 80, true = 81 (starts at 80)
 unsigned long buzzerEndTime= 0;
 
 volatile int raw_lx = 0;
@@ -39,6 +45,11 @@ volatile int raw_ly = 0;
 volatile int raw_rx = 0;
 
 void removePairedDevices();
+void triggerBuzzer(int durationMs);
+void updateBuzzer();
+void notify();
+void onConnect();
+void onDisConnect();
 
 void setup() {
   Serial.begin(115200);
@@ -63,7 +74,17 @@ void setup() {
 
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, LOW);
+
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
+
   removePairedDevices();
+
+  // Set the structural initial state value
+  dataToSend.auxCommand = 99; 
+  dataToSend.w6 = 0.0; 
+  dataToSend.pwm7 = 0.0;
+  dataToSend.pwm9 = 0.0;
 
   PS4.attach(notify);
   PS4.attachOnConnect(onConnect);
@@ -76,81 +97,151 @@ void setup() {
 void loop() {
   static unsigned long lastTxTime = 0;
 
-  static bool lastUpState = false;
   static bool lastDownState = false;
-  static bool lastTriangleState = false; 
-  static bool lastCircleState = false; 
-  static bool lastCrossState = false; // Tracker for the X button
+  static bool lastUpState = false;
+  static bool dpadUpToggle = false;    // Tracks the 15/16 alternate toggle state
+  static bool lastR3State = false; 
+  static bool lastL3State = false; 
+  static bool lastCrossState = false; 
+  static bool lastSquareState = false; 
+  static bool lastStartState = false;
 
   if (millis() - lastTxTime >= 10) {
     lastTxTime = millis();
 
     if (PS4.isConnected()) {
+      // ===================================
+      // FLASH GREEN 
+      // ===================================
+      bool currentStartState = PS4.Options();
+      if (currentStartState && !lastStartState) {
+        flashToggleState = !flashToggleState; 
+        dataToSend.auxCommand = flashToggleState ? 81 : 80;
+        Serial.printf(">> FLASH COMMAND CHANGE: %d <<\n", dataToSend.auxCommand);
+        triggerBuzzer(100);
+      }
+      lastStartState = currentStartState;
 
       // ===================================
-      // D-PAD MAX RPM CONFIGURATION
+      // D-PAD CONFIGURATION
       // ===================================
       bool currentUpState = PS4.Up();
       bool currentDownState = PS4.Down();
 
+      dataToSend.w6 = 0.0; // Locked to 0
+
+      // --- D-PAD UP (TOGGLE 15 / 16) ---
       if (currentUpState && !lastUpState) {
-        maxRpm += 25.0;
-        if (maxRpm > 425.0) maxRpm = 425.0;
+        dpadUpToggle = !dpadUpToggle;
+        dataToSend.auxCommand = dpadUpToggle ? 15 : 16; 
+        Serial.printf(">> D-PAD UP TOGGLED: AuxCmd %d <<\n", dataToSend.auxCommand);
         triggerBuzzer(100);
       }
-      
-      if (currentDownState && !lastDownState) {
-        maxRpm -= 25.0;
-        if (maxRpm < 150.0) maxRpm = 150.0;
-        triggerBuzzer(100);
-      }
-
       lastUpState = currentUpState;
-      lastDownState = currentDownState;
 
+      // --- D-PAD LEFT & RIGHT (PWM7 CONTROL) ---
+      if (PS4.Right()) {
+        dataToSend.pwm7 = 10.0;
+      } else if (PS4.Left()) {
+        dataToSend.pwm7 = -10.0;
+      } else {
+        dataToSend.pwm7 = 0.0;
+      }
+
+      // --- D-PAD DOWN ---
+      if (currentDownState && !lastDownState) {
+        if (maxRpm == 250.0) {
+          maxRpm = 200.0;
+          triggerBuzzer(250);
+        } else if (maxRpm == 200.0) {
+          maxRpm = 150.0;
+          triggerBuzzer(100);
+        } else {
+          maxRpm = 250.0; 
+          triggerBuzzer(500);
+        }
+        Serial.printf(">> MAX RPM CHANGED: %5.1f <<\n", maxRpm);
+      }
+      lastDownState = currentDownState;
+  
       // ===================================
-      // TRIANGLE BUTTON TOGGLE LOGIC
+      // R3 BUTTON TOGGLE LOGIC (PID)
       // ===================================
-      bool currentTriangleState = PS4.Triangle();
-      if (currentTriangleState && !lastTriangleState) {
+      bool currentR3State = PS4.R3();
+      if (currentR3State && !lastR3State) {
         pidToggleState = !pidToggleState; 
-        Serial.printf(">> PID TOGGLED LOCALLY: %s <<\n", pidToggleState ? "ON" : "OFF");
+        dataToSend.auxCommand = pidToggleState ? 99 : 98;
+        Serial.printf(">> PID COMMAND CHANGE: %d <<\n", dataToSend.auxCommand);
         triggerBuzzer(100);
       }
-      lastTriangleState = currentTriangleState;
+      lastR3State = currentR3State;
 
       // ===================================
-      // CIRCLE BUTTON TOGGLE LOGIC (MOVEMENT ROTATION ONLY)
+      // L3 BUTTON TOGGLE LOGIC (MOVEMENT ROTATION ONLY)
       // ===================================
-      bool currentCircleState = PS4.Circle();
-      if (currentCircleState && !lastCircleState) {
+      bool currentL3State = PS4.L3();
+      if (currentL3State && !lastL3State) {
         customMovementActive = !customMovementActive; 
         Serial.printf(">> MOVEMENT ORIENTATION: %s <<\n", customMovementActive ? "ROTATED (90° CCW)" : "NORMAL");
         triggerBuzzer(100);
+        if (customMovementActive) digitalWrite(LED_PIN, HIGH);
+        else digitalWrite(LED_PIN, LOW);
       }
-      lastCircleState = currentCircleState;
+      lastL3State = currentL3State;
 
       // ===================================
-      // CROSS (X) BUTTON TOGGLE LOGIC (SERVO CONTROL)
+      // CROSS (X) BUTTON 3-WAY CYCLE LOGIC
       // ===================================
       bool currentCrossState = PS4.Cross();
       if (currentCrossState && !lastCrossState) {
-        servoToggleState = !servoToggleState; 
-        Serial.printf(">> SERVO COMMAND: %s <<\n", servoToggleState ? "MOVED (200°)" : "RESET (120°)");
+        crossCycleState++;
+        if (crossCycleState > 2) {
+          crossCycleState = 0; 
+        }
+
+        if (crossCycleState == 0) {
+          dataToSend.auxCommand = 11; 
+        } else if (crossCycleState == 1) {
+          dataToSend.auxCommand = 12; 
+        } else if (crossCycleState == 2) {
+          dataToSend.auxCommand = 13; 
+        }
+
+        Serial.printf(">> SERVO CYCLE CHANGED TO STATE %d: AuxCmd %d <<\n", crossCycleState, dataToSend.auxCommand);
         triggerBuzzer(100);
       }
       lastCrossState = currentCrossState;
 
-      // Map the Cross toggle state to the auxCommand integer (1 = Servo move, 0 = Servo reset)
-      dataToSend.auxCommand = servoToggleState ? 1 : 0;
+      // ===================================
+      // SQUARE BUTTON TOGGLE LOGIC
+      // ===================================
+      bool currentSquareState = PS4.Square();
+      if (currentSquareState && !lastSquareState) {
+        squareToggleState = !squareToggleState;
+        dataToSend.auxCommand = squareToggleState ? 3 : 2;
+        Serial.printf(">> SQUARE COMMAND CHANGE: %d <<\n", dataToSend.auxCommand);
+        triggerBuzzer(100);
+      }
+      lastSquareState = currentSquareState;
+
+      // ===================================
+      // L1 / L2 TRIGGER CONTROL (PWM9)
+      // ===================================
+      if (PS4.L1()) {
+        dataToSend.pwm9 = 10.0;
+      } else if (PS4.L2()) {
+        dataToSend.pwm9 = -10.0;
+      } else {
+        dataToSend.pwm9 = 0.0;
+      }
 
       // ===================================
       // MOTOR 5 (R1 / R2) LOGIC
       // ===================================
       if (PS4.R1()) {
-        dataToSend.w5 = 425.0;  
+        dataToSend.w5 = 350.0;  
       } else if (PS4.R2()) {
-        dataToSend.w5 = -425.0; 
+        dataToSend.w5 = -350.0; 
       } else {
         dataToSend.w5 = 0.0;    
       }
@@ -166,17 +257,11 @@ void loop() {
       float vy_raw = 0.0;
 
       if (customMovementActive) {
-        // Front Push (ly > 0) -> Strafe Left (vx_raw > 0)
-        // Back Push  (ly < 0) -> Strafe Right (vx_raw < 0)
         vx_raw = clean_ly / 128.0;
-
-        // Right Push (lx > 0) -> Front (vy_raw > 0)
-        // Left Push  (lx < 0) -> Back (vy_raw < 0)
-        vy_raw = clean_lx / 128.0;
+        vy_raw = -clean_lx / 128.0;
       } 
       else {
-        // Standard Configuration Mode
-        vx_raw = -(clean_lx / 128.0); 
+        vx_raw = -clean_lx / 128.0; 
         vy_raw = clean_ly / 128.0;
       }
 
@@ -193,12 +278,13 @@ void loop() {
       float magnitude = sqrt(vx*vx + vy*vy + wz*wz);
       float gain = 0.5f + 0.5f * magnitude;
 
-      const float geom_factor = 0.82; 
+      const float geom_factor = 0.78; 
 
-      float target_w1 = vy - vx + (wz * geom_factor); 
-      float target_w2 = vy + vx - (wz * geom_factor); 
-      float target_w3 = vy - vx - (wz * geom_factor); 
-      float target_w4 = vy + vx + (wz * geom_factor); 
+      // O-MODE KINEMATICS
+      float target_w1 = vy - vx + (wz * geom_factor); // Front Left
+      float target_w2 = vy + vx - (wz * geom_factor); // Front Right
+      float target_w3 = vy - vx - (wz * geom_factor); // Rear Left
+      float target_w4 = vy + vx + (wz * geom_factor); // Rear Right
 
       target_w1 *= gain;
       target_w2 *= gain;
@@ -215,11 +301,10 @@ void loop() {
       static unsigned long lastLogTime = 0;
       if (millis() - lastLogTime >= 100) {
         lastLogTime = millis();
-        Serial.printf("W1: %6.1f  W2: %6.1f  W3: %6.1f  W4: %6.1f | SrvCmd: %d | MODE: %s | MaxRPM: %5.1f\n",
+        Serial.printf("W1: %6.1f W2: %6.1f W3: %6.1f W4: %6.1f | PWM7: %2.1f | PWM9: %2.1f | AuxCmd: %d | MaxRPM: %5.1f\n",
                       dataToSend.w1, dataToSend.w2, dataToSend.w3, dataToSend.w4,
-                      dataToSend.auxCommand, 
-                      customMovementActive ? "ROTATED" : "NORMAL", maxRpm);
-      }
+                      dataToSend.pwm7, dataToSend.pwm9, dataToSend.auxCommand, maxRpm);
+      } 
     } 
     else {
       // Disconnected Failsafe State
@@ -228,7 +313,10 @@ void loop() {
       dataToSend.w3 = 0;
       dataToSend.w4 = 0;
       dataToSend.w5 = 0; 
-      dataToSend.auxCommand = 0; // Failsafe returns servo to 120°
+      dataToSend.w6 = 0; 
+      dataToSend.pwm7 = 0.0;
+      dataToSend.pwm9 = 0.0;
+      dataToSend.auxCommand = 10; 
       radio.write(&dataToSend, sizeof(WheelData));
     }
   }
@@ -250,12 +338,26 @@ void onDisConnect() {
 }
 
 void removePairedDevices() {
-  uint8_t pairedDeviceBtAddr[20][6];
   int count = esp_bt_gap_get_bond_device_num();
-  esp_bt_gap_get_bond_device_list(&count, pairedDeviceBtAddr);
-  for (int i = 0; i < count; i++) {
-    esp_bt_gap_remove_bond_device(pairedDeviceBtAddr[i]);
+  if (count <= 0) {
+    Serial.println("No paired Bluetooth devices found to clear.");
+    return; 
   }
+  
+  Serial.printf("Clearing %d paired device(s) from memory...\n", count);
+  
+  // Safely allocate the exact size needed based on actual count
+  uint8_t (*pairedDeviceBtAddr)[6] = (uint8_t(*)[6])malloc(count * 6);
+  if (pairedDeviceBtAddr == NULL) return; // Memory allocation failed safeguard
+
+  if (esp_bt_gap_get_bond_device_list(&count, pairedDeviceBtAddr) == ESP_OK) {
+    for (int i = 0; i < count; i++) {
+      esp_bt_gap_remove_bond_device(pairedDeviceBtAddr[i]);
+    }
+  }
+  
+  free(pairedDeviceBtAddr); // Clean up the allocated memory heap
+  Serial.println("Pairing memory cleared successfully.");
 }
 
 void triggerBuzzer(int durationMs) {
