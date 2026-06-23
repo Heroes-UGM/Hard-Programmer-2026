@@ -7,7 +7,7 @@
 #define PNEUMATIC_PIN 15
 
 //==================================
-// ENCODER PINS — M1-M4 (tidak berubah)
+// ENCODER PINS — M1-M4 
 //==================================
 #define ENC1_A 33 
 #define ENC1_B 32
@@ -51,7 +51,7 @@ struct __attribute__((packed)) EncoderData {
 };
 
 //==================================
-// ENCODER ISR — M1-M4 (tidak berubah)
+// ENCODER ISR — M1-M4 
 //==================================
 void IRAM_ATTR enc1ISR() {
   bool A = digitalRead(ENC1_A);
@@ -102,7 +102,7 @@ void setup() {
   digitalWrite(PNEUMATIC_PIN, LOW);
 
   //==================================
-  // PIN MODES — M1-M4 (tidak berubah)
+  // PIN MODES — M1-M4 
   //==================================
   // 34/35/36/39: input-only, wajib pull-up eksternal
   pinMode(ENC1_A, INPUT_PULLUP);
@@ -122,7 +122,7 @@ void setup() {
 
 
   //==================================
-  // ATTACH INTERRUPTS — M1-M4 (tidak berubah)
+  // ATTACH INTERRUPTS — M1-M4 
   //==================================
   attachInterrupt(digitalPinToInterrupt(ENC1_A), enc1ISR, CHANGE);
   attachInterrupt(digitalPinToInterrupt(ENC2_A), enc2ISR, CHANGE);
@@ -135,10 +135,9 @@ void setup() {
 }
 
 void loop() {
-  // 1. TERIMA COMMAND DARI PICO (Pneumatic Control) — tidak berubah
   if (Serial2.available() >= 2) {
     if (Serial2.peek() == 0x55) {
-      Serial2.read(); // buang header
+      Serial2.read(); 
       uint8_t incomingCmd = Serial2.read();
       Serial.printf("ESP32 RCVD CMD -> %d\n", incomingCmd);
       if (incomingCmd == 3) {
@@ -147,11 +146,10 @@ void loop() {
         digitalWrite(PNEUMATIC_PIN, LOW);
       }
     } else {
-      Serial2.read(); // buang noise
+      Serial2.read(); 
     }
   }
 
-  // 2. KIRIM DATA ENCODER KE PICO (Every 10ms) — diperluas dengan c5
   static unsigned long lastSend = 0;
   if (millis() - lastSend >= 20) {
     lastSend = millis();
