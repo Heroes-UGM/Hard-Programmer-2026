@@ -11,12 +11,12 @@
 //==================================
 #define ENC1_A 33 
 #define ENC1_B 32
-#define ENC2_A 27 //mau diganti
+#define ENC2_A 27 
 #define ENC2_B 14
-#define ENC3_A 21
-#define ENC3_B 22
-#define ENC4_A 13
-#define ENC4_B 23
+#define ENC3_A 13
+#define ENC3_B 23
+#define ENC4_A 21
+#define ENC4_B 22
 
 #define ENC5_A 19//PG28 staff
 #define ENC5_B 18
