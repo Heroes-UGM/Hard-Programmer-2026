@@ -1,4 +1,5 @@
 #include <SPI.h>
+
 #include <nRF24L01.h>
 #include <RF24.h>
 #include <Wire.h>
@@ -84,14 +85,14 @@ unsigned long lastReceiveTime = 0;
 const unsigned long timeout   = 200;
 
 // --- Mecannum wheels ---
-#define M1_CW  10
-#define M1_CCW 15
-#define M2_CW  13
-#define M2_CCW 12
-#define M3_CW   5
-#define M3_CCW  8
-#define M4_CW   6
-#define M4_CCW  7
+#define M1_CW  5
+#define M1_CCW 8
+#define M2_CW   7
+#define M2_CCW  6
+#define M3_CW  12
+#define M3_CCW 13
+#define M4_CW   10
+#define M4_CCW  15
 
 // --- Arm motors (M5 & M6 via PCA40/41, M7-M9 via Native Pi Pico GPIO) ---
 #define M5_CW  14   
@@ -548,6 +549,12 @@ void calculateSynchronizedRPM() {
   float raw_rpm2 = ((float)d2 / dt) * wheelFactor;
   float raw_rpm3 = ((float)d3 / dt) * wheelFactor;
   float raw_rpm4 = ((float)d4 / dt) * wheelFactor;
+  
+  const float MAX_VALID_RPM = 500.0f;
+  if (abs(raw_rpm1) > MAX_VALID_RPM) raw_rpm1 = 0;
+  if (abs(raw_rpm2) > MAX_VALID_RPM) raw_rpm2 = 0;
+  if (abs(raw_rpm3) > MAX_VALID_RPM) raw_rpm3 = 0;
+  if (abs(raw_rpm4) > MAX_VALID_RPM) raw_rpm4 = 0;
 
   rpm1 = (0.3f * raw_rpm1) + (0.7f * rpm1);
   rpm2 = (0.3f * raw_rpm2) + (0.7f * rpm2);
@@ -581,19 +588,19 @@ void motorWrite(float pwmVal, int pinA, int pinB) {
   if (val > 0 && val < MIN_PWM) val = MIN_PWM;
 
   if (pwmVal > 2) {
-    if (pinA == 11 && pinB == 10) {
+    if (pinA == 12 && pinB == 9) {
       pca41.setPWM(pinA, 0, val); pca41.setPWM(pinB, 0, 0);
     } else {
       pca40.setPWM(pinA, 0, val); pca40.setPWM(pinB, 0, 0);
     }
   } else if (pwmVal < -2) {
-    if (pinA == 11 && pinB == 10) {
+    if (pinA == 12 && pinB == 9) {
       pca41.setPWM(pinA, 0, 0); pca41.setPWM(pinB, 0, val);
     } else {
       pca40.setPWM(pinA, 0, 0); pca40.setPWM(pinB, 0, val);
     }
   } else {
-    if (pinA == 11 && pinB == 10) {
+    if (pinA == 12 && pinB == 9) {
       pca41.setPWM(pinA, 0, 0); pca41.setPWM(pinB, 0, 0);
     } else {
       pca40.setPWM(pinA, 0, 0); pca40.setPWM(pinB, 0, 0);
@@ -621,7 +628,13 @@ void runPID() {
   } else {
     pwm1 = target1 * RPM_TO_PWM;
     pwm2 = target2 * RPM_TO_PWM;
+      if(pwm2<955.7 && pwm2>2){
+        pwm2=324.26+((pwm2/4095)*(955.7-307.2));
+      }
     pwm3 = target3 * RPM_TO_PWM;
+      // if(pwm3>-955.7 && pwm2<-2){
+      //   pwm3= (-324.26+((pwm3/-4095)*(-955.7+307.2)));
+      // }
     pwm4 = target4 * RPM_TO_PWM;
   }
   pwm5 = target5 * RPM_TO_PWM;
