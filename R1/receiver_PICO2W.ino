@@ -30,7 +30,7 @@ Adafruit_PWMServoDriver pca40 = Adafruit_PWMServoDriver(0x40, Wire1);
 #define SERVO_CHANNEL    0     
 int servoCurrentPulse    = 3500; 
 int servoTargetPulse     = 3500; 
-const int SERVO_STEP_MS  = 2;    
+const int SERVO_STEP_MS  = 1;    
 int targetAngle          = 153;  
 
 const int PULSE_MIN      = 500;  
@@ -162,6 +162,7 @@ const unsigned long ARM_POST_MOVE_DELAY = 100;
 int lastM8Command = -1;
 unsigned long m8MoveTimer = 0;
 bool isM8Moving = false;
+  static unsigned long lastManualTick = 0;
 
 // =====================
 // FUNCTION PROTOTYPES
@@ -695,7 +696,10 @@ void updateLEDs() {
     if (receivedCommand == 81) {
       uint8_t blink = (millis() / 1000) % 2 == 0 ? 255 : 0;
       fill_solid(leds, NUM_LEDS, CRGB(0, blink, 0));
-    } else if(isConnected){        
+    }else if(receivedCommand == 82){
+      uint8_t blink = (millis() / 1000) % 2 == 0 ? 127 : 0;
+      fill_solid(leds, NUM_LEDS, CRGB(0, blink, blink));
+    }else if(isConnected){        
       uint8_t wave = beatsin8(1, 50, 255);
       fill_solid(leds, NUM_LEDS, CHSV(160, 255, wave)); 
     } else {
@@ -705,9 +709,8 @@ void updateLEDs() {
     FastLED.show();
   }
 }
-
 // ==========================================
-// SERVO LOGIC 3-WAY DISCRETE MAPPER
+// SERVO LOGIC 3-WAY DISCRETE MAPPER (PCA41 ch0 — untuk aktuator lain)
 // ==========================================
 void handleServoCommands() {
   if (receivedCommand == 11) {
@@ -726,13 +729,12 @@ void handleServoCommands() {
     receivedCommand = 10;
   }
 
-  static unsigned long lastManualTick = 0;
-  if (millis() - lastManualTick >= 5) {
+  if (millis() - lastManualTick >= 50) {
     lastManualTick = millis();
-    if (receivedCommand == 4) {
+    if (receivedCommand == 18) {
       targetAngle = constrain(targetAngle + 1, 0, 180);
       setServoDegree(targetAngle);
-    } else if (receivedCommand == 5) {
+    } else if (receivedCommand == 19) {
       targetAngle = constrain(targetAngle - 1, 0, 180);
       setServoDegree(targetAngle);
     }
