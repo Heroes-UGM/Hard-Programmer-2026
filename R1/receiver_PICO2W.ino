@@ -27,11 +27,11 @@ Adafruit_PWMServoDriver pca40 = Adafruit_PWMServoDriver(0x40, Wire1);
 // =====================
 // SMOOTH SERVO CONFIGURATION
 // =====================
-#define SERVO_CHANNEL    0     
+#define SERVO_CHANNEL    1
 int servoCurrentPulse    = 3500; 
 int servoTargetPulse     = 3500; 
 const int SERVO_STEP_MS  = 1;    
-int targetAngle          = 153;  
+int targetAngle          = 180;  
 
 const int PULSE_MIN      = 500;  
 const int PULSE_MAX      = 3500; 
@@ -762,19 +762,19 @@ void handleServoCommands() {
     receivedCommand = 10; 
   } 
   else if (data.servoCommand == 12) {
-    targetAngle = 85;
+    targetAngle = 87;
     targetAngle = constrain(targetAngle, 0, 180);
     servoTargetPulse = map(targetAngle, 0, 180, PULSE_MIN, PULSE_MAX);
     receivedCommand = 10;
   } 
   else if (data.servoCommand == 13) {
-    targetAngle = 133;
+    targetAngle = 137;
     targetAngle = constrain(targetAngle, 0, 180);
     servoTargetPulse = map(targetAngle, 0, 180, PULSE_MIN, PULSE_MAX);
     receivedCommand = 10;
   }
 
-  if (millis() - lastManualTick >= 30) {
+  if (millis() - lastManualTick >= 35) {
     lastManualTick = millis();
     if (data.servoCommand == 18) {
       targetAngle = constrain(targetAngle + 1, 0, 180);
@@ -790,14 +790,15 @@ void moveServoSmooth(uint8_t channel, int &currentPulse, int targetPulse, unsign
   unsigned long now = millis();
 
   targetPulse = constrain(targetPulse, PULSE_MIN, PULSE_MAX);
+  targetPulse = (targetPulse/2)*2;
 
   if (now - lastServoStepTime >= stepDelayMs && currentPulse != targetPulse) {
     lastServoStepTime = now;
 
     if (currentPulse < targetPulse) {
-      currentPulse+2;
+      currentPulse += 2;
     } else {
-      currentPulse-2;
+      currentPulse -= 2;
     }
 
     uint16_t pcaTicks = (uint16_t)((currentPulse * 4096.0) / 20000.0);
