@@ -22,20 +22,22 @@ struct __attribute__((packed)) WheelData {
   float w2;           // 4 bytes
   float w3;           // 4 bytes
   float w4;           // 4 bytes
-  float w5;           // 4 bytes
-  float w6;           // 4 bytes
-  int16_t pwm7;       // 2 bytes 
-  int16_t pwm9;       // 2 bytes 
-  int16_t auxCommand; // 2 bytes 
-  // Total Payload Size: 30 bytes (Safely under 32-byte max)
+  int8_t pwm5;        // 1 bytes
+  int8_t pwm6;        // 1 bytes
+  int8_t pwm7;        // 1 bytes
+  int8_t pwm8;        // 1 bytes 
+  int8_t pwm9;        // 1 bytes
+  int8_t servoCommand; // 1 bytes 
+  int8_t auxCommand;  // 1 bytes 
+  // Total Payload Size: 23 bytes (Safely under 32-byte max)
 };
 WheelData dataToSend;
 
 //===================================
-float maxRpm = 250.0;
+float maxRpm = 100.0;
 bool pidToggleState       = true;   // true = 99, false = 98
 bool customMovementActive = false;  // L3 rotation mode
-int crossCycleState = 0;           // 3-Way Cycle Tracker: 0, 1, or 2
+int circleCycleState = 0;           // 3-Way Cycle Tracker: 0, 1, or 2
 bool squareToggleState    = false;  // false = 2, true = 3
 bool flashToggleState     = false;  // false = 80, true = 81
 unsigned long buzzerEndTime = 0;
@@ -83,8 +85,10 @@ void setup() {
   removePairedDevices();
 
   dataToSend.auxCommand = 99;
-  dataToSend.w6   = 0.0;
+  dataToSend.pwm5   = 0;
+  dataToSend.pwm6   = 0;
   dataToSend.pwm7 = 0;
+  dataToSend.pwm8   = 0;
   dataToSend.pwm9 = 0;
 
   PS4.attach(notify);
@@ -100,20 +104,21 @@ void loop() {
 
   // Shared trackers
   // static bool lastSelectState   = false; // Share -> arena cycle
-  static bool lastDownState     = false;
-  static bool lastUpState       = false;
+  static bool lastCrossState     = false;
   static bool lastR3State       = false;
   static bool lastL3State       = false;
-
+  static bool lastSelectState   = false;
+  static bool lastHomeState     = false;
+  static bool lastOptionsState  = false;
   // Arena 1 trackers
   static bool lastSquareStateA1   = false;
   static bool lastTriangleStateA1 = false;
-  static bool lastCrossStateA1    = false;
+  static bool lastCircleStateA1    = false;
 
   // Arena 2 trackers
   // static bool lastLeftStateA2  = false;
   // static bool lastRightStateA2 = false;
-  static bool lastCrossStateA2 = false;
+  // static bool lastCrossStateA2 = false;
 
   // Arena 3 trackers
   // static bool lastLeftStateA3     = false;
@@ -129,22 +134,26 @@ void loop() {
       // ARENA SWITCH — Share cycle 1→2→3→1
       // ===================================
       bool currentSelectState = PS4.Share();
-      bool currentHomeState = PS4.PSButton();
-      bool currentStartState= PS4.Options();
+      bool currentHomeState   = PS4.PSButton();
+      bool currentOptionsState = PS4.Options();
 
-      if (currentSelectState){
+      if (currentSelectState && !lastSelectState) {
         currentArena = ARENA_1; 
         triggerBuzzer(150);
-        dataToSend.auxCommand= 80;
-      }else if(currentHomeState){
+        dataToSend.auxCommand = 80;
+      } else if (currentHomeState && !lastHomeState) {
         currentArena = ARENA_2;
         triggerBuzzer(300);
-        dataToSend.auxCommand= 80;
-      }else if(currentStartState){
+        dataToSend.auxCommand = 80;
+      } else if (currentOptionsState && !lastOptionsState) {
         currentArena = ARENA_3;
         triggerBuzzer(450);
-        dataToSend.auxCommand= 80;
+        dataToSend.auxCommand = 80;
       }
+      
+      lastSelectState  = currentSelectState;
+      lastHomeState    = currentHomeState;
+      lastOptionsState = currentOptionsState;
 
       // if (currentSelectState && !lastSelectState) {
       //   if      (currentArena == ARENA_1) currentArena = ARENA_2;
@@ -167,23 +176,16 @@ void loop() {
       // ALL CONTROL 
       // ===================================
 
-      // D-Up: naikkan maxRpm
-      bool currentUpState = PS4.Up();
-      if (currentUpState && !lastUpState) {
-        if (maxRpm == 150.0)      { maxRpm = 200.0; triggerBuzzer(100); }
-        else if (maxRpm == 200.0) { maxRpm = 250.0; triggerBuzzer(250); }
-        Serial.printf(">> MAX RPM: %.1f <<\n", maxRpm);
-      }
-      lastUpState = currentUpState;
-
       // D-Down: turunkan maxRpm
-      bool currentDownState = PS4.Down();
-      if (currentDownState && !lastDownState) {
-        if (maxRpm == 250.0)      { maxRpm = 200.0; triggerBuzzer(250); }
-        else if (maxRpm == 200.0) { maxRpm = 150.0; triggerBuzzer(100); }
+      bool currentCrossState = PS4.Cross();
+      if (currentCrossState && !lastCrossState) {
+        if (maxRpm == 250.0)      { maxRpm = 200.0; triggerBuzzer(350); }
+        else if (maxRpm == 200.0) { maxRpm = 150.0; triggerBuzzer(200); }
+        else if (maxRpm == 150.0) { maxRpm = 100.0; triggerBuzzer(100); }
+        else if (maxRpm == 100.0) { maxRpm = 250.0; triggerBuzzer(500); }
         Serial.printf(">> MAX RPM: %.1f <<\n", maxRpm);
       }
-      lastDownState = currentDownState;
+      lastCrossState = currentCrossState;
 
       // R3: PID toggle
       bool currentR3State = PS4.R3();
@@ -211,14 +213,15 @@ void loop() {
       // ===================================
       // Reset output per cycle
       // ===================================
-      dataToSend.w5   = 0;
-      dataToSend.w6   = 0;
+      dataToSend.pwm5 = 0;
+      dataToSend.pwm6 = 0;
       dataToSend.pwm7 = 0;
+      dataToSend.pwm8 = 0;
       dataToSend.pwm9 = 0;
 
               // R1/R2: PG28 staff
-      if      (PS4.R1()) dataToSend.w5 =  350.0;
-      else if (PS4.R2()) dataToSend.w5 = -350.0;
+      if      (PS4.R1()) dataToSend.pwm5 =  10;
+      else if (PS4.R2()) dataToSend.pwm5 = -10;
 
       // ===================================
       // ARENA 1
@@ -231,9 +234,9 @@ void loop() {
       if (currentArena == ARENA_1) {
 
         // L1/L2: servo staff
-        if      (PS4.L1()) dataToSend.auxCommand = 19;
-        else if (PS4.L2()) dataToSend.auxCommand = 18;
-        else dataToSend.auxCommand = 10;
+        if      (PS4.L1()) dataToSend.servoCommand = 19;
+        else if (PS4.L2()) dataToSend.servoCommand = 18;
+        else dataToSend.servoCommand = 10;
 
         // Square: pneumatic toggle
         bool currentSquareState = PS4.Square();
@@ -258,25 +261,25 @@ void loop() {
               // ===================================
       // CROSS (X) BUTTON 3-WAY CYCLE LOGIC
       // ===================================
-      bool currentCrossState = PS4.Cross();
-      if (currentCrossState && !lastCrossStateA1) {
-        crossCycleState++;
-        if (crossCycleState > 2) {
-          crossCycleState = 0; 
+      bool currentCircleState = PS4.Circle();
+      if (currentCircleState && !lastCircleStateA1) {
+        circleCycleState++;
+        if (circleCycleState > 2) {
+          circleCycleState = 0; 
         }
 
-        if (crossCycleState == 0) {
-          dataToSend.auxCommand = 11; 
-        } else if (crossCycleState == 1) {
-          dataToSend.auxCommand = 12; 
-        } else if (crossCycleState == 2) {
-          dataToSend.auxCommand = 13; 
+        if (circleCycleState == 0) {
+          dataToSend.servoCommand = 11; 
+        } else if (circleCycleState == 1) {
+          dataToSend.servoCommand = 12; 
+        } else if (circleCycleState == 2) {
+          dataToSend.servoCommand = 13; 
         }
 
-        Serial.printf(">> SERVO CYCLE CHANGED TO STATE %d: AuxCmd %d <<\n", crossCycleState, dataToSend.auxCommand);
+        Serial.printf(">> SERVO CYCLE CHANGED TO STATE %d: AuxCmd %d <<\n", circleCycleState, dataToSend.auxCommand);
         triggerBuzzer(100);
       }
-      lastCrossStateA1 = currentCrossState;
+      lastCircleStateA1 = currentCircleState;
 
       // ===================================
       // ARENA 2
@@ -290,41 +293,34 @@ void loop() {
         // L1/L2: M7 arm
       if      (PS4.L1()) dataToSend.pwm7 =  10;
       else if (PS4.L2()) dataToSend.pwm7 = -10;
+      else dataToSend.pwm7 = 0;
+      // //-----D-Pad Toggle close open grab----
+      // bool currentCrossState = PS4.Cross();
+      // if (currentCrossState && !lastCrossStateA2) {
+      //   currentCrossState = !currentCrossState;
+      //   dataToSend.auxCommand = currentCrossState ? 15 : 16; 
+      //   Serial.printf(">> D-PAD UP TOGGLED: AuxCmd %d <<\n", dataToSend.auxCommand);
+      //   triggerBuzzer(100);
+      // }
+      // lastCrossStateA2 = currentCrossState;
 
-      //-----D-Pad Toggle close open grab----
-      bool currentCrossState = PS4.Cross();
-      if (currentCrossState && !lastCrossStateA2) {
-        currentCrossState = !currentCrossState;
-        dataToSend.auxCommand = currentCrossState ? 15 : 16; 
-        Serial.printf(">> D-PAD UP TOGGLED: AuxCmd %d <<\n", dataToSend.auxCommand);
-        triggerBuzzer(100);
-      }
-      lastCrossStateA2 = currentCrossState;
+        // --- D-PAD LEFT & RIGHT (PWM8 CONTROL) ---
+        if (PS4.Right()) {
+          dataToSend.pwm8 = 10.0;
+        } else if (PS4.Left()) {
+          dataToSend.pwm8 = -10.0;
+        } else {
+          dataToSend.pwm8 = 0.0;
+        }
 
-            // --- D-PAD LEFT & RIGHT (PWM7 CONTROL) ---
-      if (PS4.Right()) {
-        dataToSend.pwm9 = 10.0;
-      } else if (PS4.Left()) {
-        dataToSend.pwm9 = -10.0;
-      } else {
-        dataToSend.pwm9 = 0.0;
-      }
-        // // D-Left/Right: M8 arm
-        // bool currentLeftState  = PS4.Left();
-        // bool currentRightState = PS4.Right();
-        // if (currentLeftState && !lastLeftStateA2) {
-        //   dataToSend.auxCommand = 15;
-        //   triggerBuzzer(50);
-        // } else if (currentRightState && !lastRightStateA2) {
-        //   dataToSend.auxCommand = 16;
-        //   triggerBuzzer(50);
-        // } else if (!currentLeftState && !currentRightState &&
-        //            (dataToSend.auxCommand == 15 || dataToSend.auxCommand == 16)) {
-        //   dataToSend.auxCommand = 10;
-        // }
-        // lastLeftStateA2  = currentLeftState;
-        // lastRightStateA2 = currentRightState;
-
+        // --- D-PAD UP & DOWN (PWM9 CONTROL) ---
+        if (PS4.Up()) {
+          dataToSend.pwm9 = 10.0;
+        } else if (PS4.Down()) {
+          dataToSend.pwm9 = -10.0;
+        } else {
+          dataToSend.pwm9 = 0.0;
+        }
       }
 
       // ===================================
@@ -332,9 +328,9 @@ void loop() {
       // L1/L2        : M7 arm (pwm7)
       // D-Left/Right : M8 arm (pwm9)
       // R1/R2        : PG28 staff (w5)
-      // Cross        : M9 open/close (hold)
+      // Square        : M9 open/close (hold)
       // Triangle     : LED toggle
-      // Square       : lift naik (w6)
+      // Cross       : lift naik (w6)
       // Circle       : lift turun (w6)
       // D-Down       : maxSpeed (shared)
       // ===================================
@@ -343,24 +339,35 @@ void loop() {
         // L1/L2: M7 arm
         if      (PS4.L1()) dataToSend.pwm7 =  10;
         else if (PS4.L2()) dataToSend.pwm7 = -10;
-        
+        else dataToSend.pwm7 = 0;
+
+        // --- D-PAD LEFT & RIGHT (PWM8 CONTROL) ---
         if (PS4.Right()) {
-          dataToSend.pwm9 = 10.0;
+          dataToSend.pwm8 = 10.0;
         } else if (PS4.Left()) {
+          dataToSend.pwm8 = -10.0;
+        } else {
+          dataToSend.pwm8 = 0.0;
+        }
+
+        // --- D-PAD UP & DOWN (PWM9 CONTROL) ---
+        if (PS4.Up()) {
+          dataToSend.pwm9 = 10.0;
+        } else if (PS4.Down()) {
           dataToSend.pwm9 = -10.0;
         } else {
           dataToSend.pwm9 = 0.0;
         }
 
-          // Cross: M8 toggle
-        bool currentCrossState = PS4.Cross();
-        if (currentCrossState && !lastCrossStateA2) {
-          currentCrossState = !currentCrossState;
-          dataToSend.auxCommand = currentCrossState ? 15 : 16; 
-          Serial.printf(">> D-PAD UP TOGGLED: AuxCmd %d <<\n", dataToSend.auxCommand);
-          triggerBuzzer(100);
-        }
-        lastCrossStateA2 = currentCrossState;
+        //   // Cross: M8 toggle
+        // bool currentCrossState = PS4.Cross();
+        // if (currentCrossState && !lastCrossStateA2) {
+        //   currentCrossState = !currentCrossState;
+        //   dataToSend.auxCommand = currentCrossState ? 15 : 16; 
+        //   Serial.printf(">> D-PAD UP TOGGLED: AuxCmd %d <<\n", dataToSend.auxCommand);
+        //   triggerBuzzer(100);
+        // }
+        // lastCrossStateA2 = currentCrossState;
 
         // Triangle: LED toggle
         bool currentTriangleState = PS4.Triangle();
@@ -373,8 +380,9 @@ void loop() {
         lastTriangleStateA3 = currentTriangleState;
 
         // Square/Circle: lift naik/turun
-        if      (PS4.Square()) dataToSend.w6 =  350.0;
-        else if (PS4.Circle()) dataToSend.w6 = -350.0;
+        if      (PS4.Square()) dataToSend.pwm6 =  10;
+        else if (PS4.Circle()) dataToSend.pwm6 = -10;
+        else dataToSend.pwm6 = 0;
       }
 
       // ===================================
@@ -425,9 +433,10 @@ void loop() {
       // Disconnected Failsafe
       dataToSend.w1 = 0; dataToSend.w2 = 0;
       dataToSend.w3 = 0; dataToSend.w4 = 0;
-      dataToSend.w5 = 0; dataToSend.w6 = 0;
+      dataToSend.pwm5 = 0; dataToSend.pwm6 = 0;
+      dataToSend.pwm8 = 0;
       dataToSend.pwm7 = 0; dataToSend.pwm9 = 0;
-      dataToSend.auxCommand = 10;
+      dataToSend.auxCommand = 10; dataToSend.servoCommand = 10;
       radio.write(&dataToSend, sizeof(WheelData));
     }
   }
