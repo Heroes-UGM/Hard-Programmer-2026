@@ -43,15 +43,18 @@ RF24 radio(8, 9);
 const byte address[6] = {'H','E','R','0','E','S'};
 
 struct __attribute__((packed)) WheelData {
-  float w1;         
-  float w2;         
-  float w3;         
-  float w4;         
-  float w5;         
-  float w6;         
-  int16_t pwm7;       
-  int16_t pwm9;       
-  int16_t auxCommand; 
+  float w1;           // 4 bytes
+  float w2;           // 4 bytes
+  float w3;           // 4 bytes
+  float w4;           // 4 bytes
+  int8_t pwm5;        // 1 bytes
+  int8_t pwm6;        // 1 bytes
+  int8_t pwm7;        // 1 bytes
+  int8_t pwm8;        // 1 bytes 
+  int8_t pwm9;        // 1 bytes
+  int8_t servoCommand;// 1 bytes 
+  int8_t auxCommand;  // 1 bytes 
+  // Total Payload Size: 23 bytes (Safely under 32-byte max)
 };
 WheelData data;
 
@@ -59,7 +62,6 @@ WheelData data;
 // TARGET & ACTUAL RPM (M1-M4)
 // =====================
 float target1 = 0, target2 = 0, target3 = 0, target4 = 0;
-float target5 = 0, target6 = 0;
 float rpm1    = 0, rpm2    = 0, rpm3    = 0, rpm4    = 0;
 
 int  receivedCommand = 10;
@@ -97,15 +99,15 @@ const unsigned long timeout   = 200;
 // --- Arm motors (M5 & M6 via PCA40/41, M7-M9 via Native Pi Pico GPIO) ---
 #define M5_CW  14   
 #define M5_CCW 11
-#define M6_CW  12   
-#define M6_CCW  9
+#define M6_CW  9   
+#define M6_CCW  4
 
-#define M7_CW    17
-#define M7_CCW   16
+#define M7_CW    16
+#define M7_CCW   17
 #define M8_CW    19
 #define M8_CCW   7
-#define M9_CW    18
-#define M9_CCW   6
+#define M9_CW    6
+#define M9_CCW   18
 
 #define BUZZER_PIN 13
 unsigned long buzzerEndTime = 0;
@@ -291,15 +293,60 @@ void handleManualArmCommands() {
     lastM8Command = receivedCommand; 
     return; 
   }
-
-  // --- PWM7 -> M7 (Native Raspberry Pi GPIO Open Loop) ---
+    // --- PWM5 -> M5 (pca40) ---
   // FIXED: Changed '=' to '>' to fix latching assignment bug
-  if (data.pwm7 > 1) { 
-    armMotorCW(M7_CW, M7_CCW, 2048);
-  } else if (data.pwm7 < -1) {
-    armMotorCCW(M7_CW, M7_CCW, 2048);
+  if (data.pwm5 > 1) { 
+    armMotorCW(M5_CW, M5_CCW, 2500);
+  } else if (data.pwm5 < -1) {
+    armMotorCCW(M5_CW, M5_CCW, 2500);
   } else {
-    armMotorStop(M7_CW, M7_CCW); // Drop power entirely when stick is centered
+    armMotorStop(M5_CW, M5_CCW); // Drop power entirely when stick is centered
+  }
+    // --- PWM6 -> M6 (pca40) ---
+  // FIXED: Changed '=' to '>' to fix latching assignment bug
+  if (data.pwm6 > 1) { 
+    armMotorCW(M6_CW, M6_CCW, 2048);
+  } else if (data.pwm6 < -1) {
+    armMotorCCW(M6_CW, M6_CCW, 2048);
+  } else {
+    armMotorStop(M6_CW, M6_CCW); // Drop power entirely when stick is centered
+  }
+  
+  // --- PWM7 -> M7 (Kickstart Method)
+  static uint32_t motorStartTime = 0;
+  
+  if (data.pwm7 > 1) {
+    if (motorStartTime == 0) motorStartTime = millis(); // Mark when we started pressing the button
+    
+    // Give it full 12V power for the first 150 milliseconds to break friction
+    if (millis() - motorStartTime < 100) {
+      armMotorCW(M7_CW, M7_CCW, 2048); 
+    } else {
+      armMotorCW(M7_CW, M7_CCW, 1300); // Drop to lower speed once it's already spinning
+    }
+  } 
+  else if (data.pwm7 < -1) {
+    if (motorStartTime == 0) motorStartTime = millis();
+    
+    if (millis() - motorStartTime < 100) {
+      armMotorCCW(M7_CW, M7_CCW, 2048); 
+    } else {
+      armMotorCCW(M7_CW, M7_CCW, 1300); 
+    }
+  } 
+  else {
+    armMotorStop(M7_CW, M7_CCW); 
+    motorStartTime = 0; // Reset the timer when stick is centered
+  }
+  
+    // --- PWM8 -> M8 (Native Raspberry Pi GPIO Open Loop) ---
+  // FIXED: Changed '=' to '>' to fix latching assignment bug
+  if (data.pwm8 > 1) { 
+    armMotorCW(M8_CW, M8_CCW, 3482);
+  } else if (data.pwm8 < -1) {
+    armMotorCCW(M8_CW, M8_CCW, 3482);
+  } else {
+    armMotorStop(M8_CW, M8_CCW); // Drop power entirely when stick is centered
   }
 
   // --- PWM9 -> M9 (Native Raspberry Pi GPIO Open Loop) ---
@@ -311,43 +358,59 @@ void handleManualArmCommands() {
     armMotorStop(M9_CW, M9_CCW);
   }
 
-  // --- AuxCommand 15/16 -> M8 ---
-  if (receivedCommand != lastM8Command) {
-    if (receivedCommand == 15) {
-      isM8Moving = true;
-      m8MoveTimer = millis();
-      armMotorCCW(M8_CW, M8_CCW, 3482); 
-    } 
-    else if (receivedCommand == 16) {
-      isM8Moving = true;
-      m8MoveTimer = millis();
-      armMotorCW(M8_CW, M8_CCW, 3482);
-    }
-    lastM8Command = receivedCommand;
-  }
+  // // --- AuxCommand 15/16 -> M8 ---
+  // if (receivedCommand != lastM8Command) {
+  //   if (receivedCommand == 15) {
+  //     isM8Moving = true;
+  //     m8MoveTimer = millis();
+  //     armMotorCCW(M8_CW, M8_CCW, 3482); 
+  //   } 
+  //   else if (receivedCommand == 16) {
+  //     isM8Moving = true;
+  //     m8MoveTimer = millis();
+  //     armMotorCW(M8_CW, M8_CCW, 3482);
+  //   }
+  //   lastM8Command = receivedCommand;
+  // }
 
-  if (isM8Moving && (millis() - m8MoveTimer >= 650)) {
-    armMotorStop(M8_CW, M8_CCW);
-    isM8Moving = false;
-  }
+  // if (isM8Moving && (millis() - m8MoveTimer >= 650)) {
+  //   armMotorStop(M8_CW, M8_CCW);
+  //   isM8Moving = false;
+  // }
 }
 
 // ==========================================
 // ARM MOTOR HELPERS (NATIVE RASPI ANALOGWRITE)
 // ==========================================
 void armMotorCW(uint8_t pinCW, uint8_t pinCCW, int speed) {
-  analogWrite(pinCW,  speed);
-  analogWrite(pinCCW, 0);
-}
-void armMotorCCW(uint8_t pinCW, uint8_t pinCCW, int speed) {
-  analogWrite(pinCW,  0);
-  analogWrite(pinCCW, speed);
-}
-void armMotorStop(uint8_t pinCW, uint8_t pinCCW) {
-  analogWrite(pinCW,  0);
-  analogWrite(pinCCW, 0);
+  if ((pinCW == M5_CW && pinCCW == M5_CCW) || (pinCW == M6_CW && pinCCW == M6_CCW)) {
+    pca40.setPWM(pinCW, 0, speed); 
+    pca40.setPWM(pinCCW, 0, 0);
+  } else { 
+    analogWrite(pinCW,  speed);
+    analogWrite(pinCCW, 0);
+  }
 }
 
+void armMotorCCW(uint8_t pinCW, uint8_t pinCCW, int speed) {
+  if ((pinCW == M5_CW && pinCCW == M5_CCW) || (pinCW == M6_CW && pinCCW == M6_CCW)) {
+    pca40.setPWM(pinCW, 0, 0); 
+    pca40.setPWM(pinCCW, 0, speed);
+  } else { 
+    analogWrite(pinCW,  0);
+    analogWrite(pinCCW, speed);
+  }
+}
+
+void armMotorStop(uint8_t pinCW, uint8_t pinCCW) {
+  if ((pinCW == M5_CW && pinCCW == M5_CCW) || (pinCW == M6_CW && pinCCW == M6_CCW)) {
+    pca40.setPWM(pinCW, 0, 0); 
+    pca40.setPWM(pinCCW, 0, 0);
+  } else { 
+    analogWrite(pinCW,  0);
+    analogWrite(pinCCW, 0);
+  }
+}
 // ==========================================
 // STATE MACHINE ARM SEQUENCE
 // ==========================================
@@ -489,8 +552,6 @@ void getNRFData() {
     reqTarget2 = data.w2;
     reqTarget3 = data.w3;
     reqTarget4 = data.w4;
-    target5    = data.w5;
-    target6    = data.w6;
     receivedCommand = data.auxCommand;
     lastReceiveTime = millis();
 
@@ -506,10 +567,11 @@ void getNRFData() {
   }
 
   if (millis() - lastReceiveTime > timeout) {
-    reqTarget1 = reqTarget2 = reqTarget3 = reqTarget4 = target5 = 0;
+    reqTarget1 = reqTarget2 = reqTarget3 = reqTarget4 = 0;
+    data.pwm5 = data.pwm6 = data.pwm7 = data.pwm8 = data.pwm9 = 0;
     integ1 = integ2 = integ3 = integ4 = 0;
-    prevErr1 = prevErr2 = prevErr2 = prevErr4 = 0;
-    receivedCommand = -1;
+    prevErr1 = prevErr2 = prevErr3 = prevErr4 = 0;
+    receivedCommand = 10; data.servoCommand = 10; activeArmState = ARM_IDLE;
   }
 }
 
@@ -589,30 +651,17 @@ void motorWrite(float pwmVal, int pinA, int pinB) {
   if (val > 0 && val < MIN_PWM) val = MIN_PWM;
 
   if (pwmVal > 2) {
-    if (pinA == 12 && pinB == 9) {
-      pca41.setPWM(pinA, 0, val); pca41.setPWM(pinB, 0, 0);
-    } else {
       pca40.setPWM(pinA, 0, val); pca40.setPWM(pinB, 0, 0);
-    }
   } else if (pwmVal < -2) {
-    if (pinA == 12 && pinB == 9) {
-      pca41.setPWM(pinA, 0, 0); pca41.setPWM(pinB, 0, val);
-    } else {
       pca40.setPWM(pinA, 0, 0); pca40.setPWM(pinB, 0, val);
-    }
   } else {
-    if (pinA == 12 && pinB == 9) {
-      pca41.setPWM(pinA, 0, 0); pca41.setPWM(pinB, 0, 0);
-    } else {
       pca40.setPWM(pinA, 0, 0); pca40.setPWM(pinB, 0, 0);
-    }
   }
 }
 
 // ==========================================
 // RUN PID (M1-M4 + M5/M6 direct)
 // ==========================================
-float pwm5, pwm6;
 void runPID() {
   const float RPM_DEADZONE = 8.0f;
   if (abs(target1) < RPM_DEADZONE) { target1 = 0; integ1 = 0; prevErr1 = 0; }
@@ -633,27 +682,18 @@ void runPID() {
         pwm2=324.26+((pwm2/4095)*(955.7-307.2));
       }
     pwm3 = target3 * RPM_TO_PWM;
-      // if(pwm3>-955.7 && pwm2<-2){
-      //   pwm3= (-324.26+((pwm3/-4095)*(-955.7+307.2)));
-      // }
     pwm4 = target4 * RPM_TO_PWM;
   }
-  pwm5 = target5 * RPM_TO_PWM;
-  pwm6 = target6 * RPM_TO_PWM;
 
   if (target1 == 0) pwm1 = 0;
   if (target2 == 0) pwm2 = 0;
   if (target3 == 0) pwm3 = 0;
   if (target4 == 0) pwm4 = 0;
-  if (target5 == 0) pwm5 = 0;
-  if (target6 == 0) pwm6 = 0;
 
   motorWrite(pwm1, M1_CW, M1_CCW);
   motorWrite(pwm2, M2_CW, M2_CCW);
   motorWrite(pwm3, M3_CW, M3_CCW);
   motorWrite(pwm4, M4_CW, M4_CCW);
-  motorWrite(pwm5, M5_CW, M5_CCW);
-  motorWrite(pwm6, M6_CW, M6_CCW);
 }
 
 // ==========================================
@@ -667,13 +707,13 @@ void printData() {
   }
   
   Serial.printf(
-    "Cmd:%d | PID:%s | TargetAngle:%d | T:%.1f,%.1f,%.1f,%.1f | R:%.1f,%.1f,%.1f,%.1f"
-    " | M5:%.1f | M6:%.1f | M7:%d | M9:%d | ArmState:%d\n",
-    receivedCommand, usePID ? "ON" : "OFF", targetAngle,
+    "sCmd:%d | aCmd:%d | PID:%s | TargetAngle:%d | T:%.1f,%.1f,%.1f,%.1f | R:%.1f,%.1f,%.1f,%.1f"
+    " | M5:%.1d | M6:%.1d | M7:%d | M8:%d | M9:%d | ArmState:%d\n",
+    data.servoCommand, receivedCommand, usePID ? "ON" : "OFF", targetAngle,
     target1, target2, target3, target4,
     rpm1, rpm2, rpm3, rpm4,
-    pwm5, pwm6,
-    data.pwm7, data.pwm9, (int)activeArmState
+    data.pwm5, data.pwm6, data.pwm7,
+    data.pwm8, data.pwm9, (int)activeArmState
   );
 }
 
@@ -692,16 +732,18 @@ void updateLEDs() {
   if (millis() - lastLedUpdate >= LED_INTERVAL) {
     lastLedUpdate = millis();
     bool isConnected = (millis() - lastReceiveTime <= timeout);
-
     if (receivedCommand == 81) {
       uint8_t blink = (millis() / 1000) % 2 == 0 ? 255 : 0;
       fill_solid(leds, NUM_LEDS, CRGB(0, blink, 0));
     }else if(receivedCommand == 82){
       uint8_t blink = (millis() / 1000) % 2 == 0 ? 127 : 0;
-      fill_solid(leds, NUM_LEDS, CRGB(0, blink, blink));
-    }else if(isConnected){        
+      fill_solid(leds, NUM_LEDS, CRGB(blink, 0, blink));
+    }else if(isConnected && usePID){        
       uint8_t wave = beatsin8(1, 50, 255);
-      fill_solid(leds, NUM_LEDS, CHSV(160, 255, wave)); 
+      fill_solid(leds, NUM_LEDS, CHSV(171, 255, wave)); 
+    }else if(isConnected && !usePID){
+      uint8_t wave = beatsin8(1, 50, 255);
+      fill_solid(leds, NUM_LEDS, CHSV(128, 255, wave));
     } else {
       uint8_t wave = beatsin8(1, 50, 255);
       fill_solid(leds, NUM_LEDS, CHSV(0, 255, wave));
@@ -713,45 +755,36 @@ void updateLEDs() {
 // SERVO LOGIC 3-WAY DISCRETE MAPPER (PCA41 ch0 — untuk aktuator lain)
 // ==========================================
 void handleServoCommands() {
-  if (receivedCommand == 11) {
+  if (data.servoCommand == 11) {
     targetAngle = 68;
-    setServoDegree(targetAngle);
+    targetAngle = constrain(targetAngle, 0, 180);
+    servoTargetPulse = map(targetAngle, 0, 180, PULSE_MIN, PULSE_MAX);
     receivedCommand = 10; 
   } 
-  else if (receivedCommand == 12) {
+  else if (data.servoCommand == 12) {
     targetAngle = 85;
-    setServoDegree(targetAngle);
+    targetAngle = constrain(targetAngle, 0, 180);
+    servoTargetPulse = map(targetAngle, 0, 180, PULSE_MIN, PULSE_MAX);
     receivedCommand = 10;
   } 
-  else if (receivedCommand == 13) {
+  else if (data.servoCommand == 13) {
     targetAngle = 133;
-    setServoDegree(targetAngle);
+    targetAngle = constrain(targetAngle, 0, 180);
+    servoTargetPulse = map(targetAngle, 0, 180, PULSE_MIN, PULSE_MAX);
     receivedCommand = 10;
   }
 
-  if (millis() - lastManualTick >= 50) {
+  if (millis() - lastManualTick >= 30) {
     lastManualTick = millis();
-    if (receivedCommand == 18) {
+    if (data.servoCommand == 18) {
       targetAngle = constrain(targetAngle + 1, 0, 180);
-      setServoDegree(targetAngle);
-    } else if (receivedCommand == 19) {
+      servoTargetPulse = map(targetAngle, 0, 180, PULSE_MIN, PULSE_MAX);
+    } else if (data.servoCommand == 19) {
       targetAngle = constrain(targetAngle - 1, 0, 180);
-      setServoDegree(targetAngle);
+      servoTargetPulse = map(targetAngle, 0, 180, PULSE_MIN, PULSE_MAX);
     }
   }
 }
-
-void setServoDegree(int degrees) {
-  degrees = constrain(degrees, 0, 180);
-  servoTargetPulse = map(degrees, 0, 180, PULSE_MIN, PULSE_MAX);
-  
-  Serial.print("[SERVO] Targeting Angle: ");
-  Serial.print(degrees);
-  Serial.print("° (Target Pulse: ");
-  Serial.print(servoTargetPulse);
-  Serial.println(" us)");
-}
-
 void moveServoSmooth(uint8_t channel, int &currentPulse, int targetPulse, unsigned long stepDelayMs) {
   static unsigned long lastServoStepTime = 0;
   unsigned long now = millis();
@@ -762,9 +795,9 @@ void moveServoSmooth(uint8_t channel, int &currentPulse, int targetPulse, unsign
     lastServoStepTime = now;
 
     if (currentPulse < targetPulse) {
-      currentPulse++;
+      currentPulse+2;
     } else {
-      currentPulse--;
+      currentPulse-2;
     }
 
     uint16_t pcaTicks = (uint16_t)((currentPulse * 4096.0) / 20000.0);
