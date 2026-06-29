@@ -19,10 +19,10 @@ const int FRONT_PNEUMATIC_PIN = 23;
 const int BACK_PNEUMATIC_PIN = 22;
 
 // Sequence Mode Limits & Timings
-const long LIFT_TARGET_COUNT = 10000;    // Target encoder count for lifting
+const long LIFT_TARGET_COUNT = 1000;    // Target encoder count for lifting
 const long RETRACT_TARGET_COUNT = 1000;  // Target encoder count for retracting
-const unsigned long PNEUMATIC_DELAY = 1500; // ms to wait for pneumatic to safely extend/retract
-const unsigned long TIME_SEQUENCE_DURATION = 1500; // ms to run motors in time-based sequence
+const unsigned long PNEUMATIC_DELAY = 100; // ms to wait for pneumatic to safely extend/retract
+const unsigned long TIME_SEQUENCE_DURATION = 1300; // ms to run motors in time-based sequence
 
 // ==============================================================================
 // System State Management
@@ -330,7 +330,20 @@ void loop() {
       backLift.setPneumatic(backCmd == 1);
       Serial.println("Pneumatics updated.");
     }
-    // Encoder-based sequence triggers
+    
+    // --- INDIVIDUAL ENCODER COMMANDS ---
+    else if (input == "FRONT SEQ LIFT") frontLift.triggerLiftSequence();
+    else if (input == "BACK SEQ LIFT") backLift.triggerLiftSequence();
+    else if (input == "FRONT SEQ RETRACT") frontLift.triggerRetractSequence();
+    else if (input == "BACK SEQ RETRACT") backLift.triggerRetractSequence();
+    
+    // --- INDIVIDUAL TIME COMMANDS ---
+    else if (input == "FRONT SEQ TIME LIFT") frontLift.triggerTimeLiftSequence();
+    else if (input == "BACK SEQ TIME LIFT") backLift.triggerTimeLiftSequence();
+    else if (input == "FRONT SEQ TIME RETRACT") frontLift.triggerTimeRetractSequence();
+    else if (input == "BACK SEQ TIME RETRACT") backLift.triggerTimeRetractSequence();
+
+    // --- COMBINED ENCODER COMMANDS ---
     else if (input == "SEQ LIFT") {
       frontLift.triggerLiftSequence();
       backLift.triggerLiftSequence();
@@ -339,7 +352,8 @@ void loop() {
       frontLift.triggerRetractSequence();
       backLift.triggerRetractSequence();
     }
-    // Time-based sequence triggers
+
+    // --- COMBINED TIME COMMANDS ---
     else if (input == "SEQ TIME LIFT") {
       frontLift.triggerTimeLiftSequence();
       backLift.triggerTimeLiftSequence();
