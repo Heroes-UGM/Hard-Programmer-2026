@@ -15,34 +15,36 @@ bool USE_DEADWHEELS = true;
 Adafruit_PWMServoDriver pca40 = Adafruit_PWMServoDriver(0x40);
 Adafruit_PWMServoDriver pca60 = Adafruit_PWMServoDriver(0x60); // Servo & Secondary Motor PCA
 
-int M1A = 12; // Front Left
-int M1B = 13;
-int M2A = 7 ; // Front Right
-int M2B = 6;
-int M3A = 14; // Rear Right
-int M3B = 11;
-int M4A = 5 ; // Rear Left
-int M4B = 8;
+int M1A = 11; // Front Left
+int M1B = 14;
+int M2A = 13 ; // Front Right
+int M2B = 12;
+int M3A = 15; // Rear Right
+int M3B = 10;
+int M4A = 4 ; // Rear Left
+int M4B = 9;
+
+int M8A = 5;//Liftng depan
+int M8B = 8;
+int M9A = 6;// Lifting belakang
+int M9B = 7;
 
 // DC Motors (M5 & M6) Channels on pca60
 #define M5A 11 
 #define M5B 10
 #define M6A 12
 #define M6B 9
-#define M7A 13 // Added M7 PG45
-#define M7B 8  // Added M7 PG45
 
 Encoder encM1(11, 10);
 Encoder encM2(8, 9);   
 Encoder encM3(6, 7);   
 Encoder encM4(5, 4);   
-// M7 (PG45) encoder on Teensy 4.1 hardware interrupt pins 2 & 3
-Encoder encM7(3, 2);
+
 Encoder encD1(36, 37); // X (Strafe)
 Encoder encD2(28, 29); // Y (Forward)
 
-const int frontPneumatic = 27;
-const int backPneumatic  = 26;
+const int frontPneumatic = 23;
+const int backPneumatic  = 22;
 
 /* =========================================================
    ================= SERVO CONFIGURATION ===================
@@ -55,6 +57,8 @@ const int backPneumatic  = 26;
 #define PIN_ARM_SPEAR 4
 #define PIN_ARM_BOX 2
 #define ASME_SERVO_PIN 2
+#define SERVO_PHYSICAL_MAX 300 
+#define SOFTWARE_LIMIT_MAX 300
 
 // Calibration for standard servos
 int gripOpen  = 155;
@@ -143,16 +147,14 @@ float prev_imu_yaw_rad = 0;
 
 // PID Constants for M1 (Front Left)
 float Kp1 = 1.15, Ki1 = 0.23, Kd1 = 0.1;
-
 // PID Constants for M2 (Front Right)
 float Kp2 = 1.30, Ki2 = 0.75, Kd2 = 0.18;
-
 // PID Constants for M3 (Rear Right)
 float Kp3 = 1.15, Ki3 = 0.23, Kd3 = 0.1;
-
 // PID Constants for M4 (Rear Left)
 float Kp4 = 1.15, Ki4 = 0.23, Kd4 = 0.1;
 //1.8/0.02/0.1
+
 uint8_t imuBuffer[11];
 uint8_t imuIndex = 0;
 
@@ -205,25 +207,54 @@ int customStepDelay = 0;
 // --- NON-BLOCKING ARM SEQUENCE STATE MACHINE ---
 enum ArmSequenceState {
   ARM_IDLE,
-  // Sequence 1
-  STATE_S1_START, STATE_S1_M5_TURUN, STATE_S1_M7_45, STATE_S1_M6_TUTUP, STATE_S1_M5_NAIK, STATE_S1_M7_208, STATE_S1_M6_BUKA,
-  // Sequence 2
-  STATE_S2_START, STATE_S2_M7_0, STATE_S2_M5_NAIK,
-  // Sequence 3
-  STATE_S3_START, STATE_S3_M7_208, STATE_S3_M5_TURUN, STATE_S3_M6_TUTUP, STATE_S3_M7_180, STATE_S3_M5_CCW_LONG,
-  // Sequence 4
-  STATE_S4_START, STATE_S4_M6_BUKA, STATE_S4_M5_CW_LONG,
-  // Sequence 5
-  STATE_S5_START, STATE_S5_M5_TURUN, STATE_S5_M7_45, STATE_S5_M6_TUTUP, STATE_S5_M5_NAIK, STATE_S5_M7_0,
-  // Sequence 6
-  STATE_S6_START, STATE_S6_M7_150, STATE_S6_M5_CCW_LONG, STATE_S6_M7_215
+  
+  // Sequence 1: Grab Put Up
+  STATE_S1_START,
+  STATE_S1_M5_TURUN,
+  STATE_S1_ASME_45,
+  STATE_S1_M5_NAIK,
+  STATE_S1_M6_TUTUP,
+  STATE_S1_ASME_208,
+  STATE_S1_M6_BUKA,
+
+  // Sequence 2: Arm Down Without Box
+  STATE_S2_START,
+  STATE_S2_ASME_0,
+  STATE_S2_M5_NAIK,
+
+  // Sequence 3: Grab Box on Robot
+  STATE_S3_START,
+  STATE_S3_ASME_208,
+  STATE_S3_M5_TURUN,
+  STATE_S3_M6_TUTUP,
+  STATE_S3_ASME_180,
+  STATE_S3_M5_CCW_LONG,
+
+  // Sequence 4: Place Box
+  STATE_S4_START,
+  STATE_S4_M6_BUKA,
+  STATE_S4_M5_CW_LONG,
+
+  // Sequence 5: Grab Box Only
+  STATE_S5_START,
+  STATE_S5_M5_TURUN,
+  STATE_S5_ASME_45,
+  STATE_S5_M6_TUTUP,
+  STATE_S5_M5_NAIK,
+  STATE_S5_ASME_0,
+
+  // Sequence 6: Prepare Box From Down
+  STATE_S6_START,
+  STATE_S6_ASME_150,
+  STATE_S6_M5_CCW_LONG,
+  STATE_S6_ASME_215
 };
 ArmSequenceState activeArmState = ARM_IDLE;
 unsigned long armStateTimer = 0; 
 
 bool isArmDelayPhase = false;
 unsigned long armDelayTimer = 0;
-const unsigned long ARM_POST_MOVE_DELAY = 500; 
+const unsigned long POST_MOVE_DELAY = 500; 
 
 // Function Prototypes
 void processIMU();               
@@ -239,7 +270,7 @@ void runMotorCW(uint8_t pinA, uint8_t pinB);
 void runMotorCCW(uint8_t pinA, uint8_t pinB);
 void stopMotor(uint8_t pinA, uint8_t pinB);
 void printCommandMenu();
-void updateM7PositionHold();   // NEW: closed-loop hold for M7 (PG45)
+void moveAsmeServoNonBlocking(int targetAngle, int speedOverride= 0);
 
 /* =========================================================
    ================= UTILITIES & SEQUENCES =================
@@ -644,38 +675,6 @@ void readInput() {
           m6ManualRunning = false;
         }
         break;
-        case '7': 
-        runMotorCW(M7A, M7B);
-        m7HoldActive = false;
-        m7Running    = true;
-        m7_integral  = 0;
-        Serial.println("M7 CW Start");
-        break; 
-      case '8': 
-        runMotorCCW(M7A, M7B);
-        m7HoldActive = false;
-        m7Running    = true;
-        m7_integral  = 0;
-        Serial.println("M7 CCW Start");
-        break; 
-      case '9': 
-        // Brake then engage closed-loop hold at current position
-        brakeMotor(M7A, M7B);
-        m7TargetPos  = encM7.read();   // latch current encoder position
-        m7HoldActive = true;
-        m7Running    = false;
-        m7_prevErr   = 0;
-        m7_integral  = 0;
-        Serial.print("M7 Hold at encoder pos: ");
-        Serial.println(m7TargetPos);
-        break;
-      case '6': 
-        // Full stop — no hold (coast/free)
-        stopMotor(M7A, M7B);
-        m7HoldActive = false;
-        m7Running    = false;
-        Serial.println("M7 Free Stop");
-        break;
 
       case 't': // Test key
           Serial.println("[TEST] Commanding M7 to 90 degrees");
@@ -799,7 +798,6 @@ void readInput() {
           customLedMode = 0;
           stopMotor(M5A, M5B);
           stopMotor(M6A, M6B);
-          stopMotor(M7A, M7B);
           m7HoldActive = false;
           m7Running    = false;
           target_forward = acc_forward;
@@ -823,7 +821,6 @@ void readInput() {
           customLedMode = 0;
           stopMotor(M5A, M5B);
           stopMotor(M6A, M6B);
-          stopMotor(M7A, M7B);
           m7HoldActive = false;
           m7Running    = false;
           triggerBuzzer(200);
@@ -1003,392 +1000,429 @@ void setM7TargetAngle(float degrees) {
 
 // --- NON-BLOCKING AUTOMATIC SEQUENCES ENGINE ---
 void updateArmSequenceStateMachine() {
-  if (activeArmState == ARM_IDLE) return;
+  if (activeArmState ==ARM_IDLE) return;
   unsigned long now = millis();
 
   switch (activeArmState) {
     // ==========================================
-    // SEQUENCE 1
+    // SEQUENCE 1: Grab Put Up
     // ==========================================
     case STATE_S1_START:
-      Serial.println("[Seq 1] 1/5: Turun ambil M5 (M5 CCW 200ms)");
-      armStateTimer = now; 
-      runMotorCCW(M5A, M5B); 
-      activeArmState = STATE_S1_M5_TURUN; 
+      Serial.println("[Seq 1] 1/5: Turun ambil M5 (M5 CCW 250ms)");
+      armStateTimer = now;
+      runMotorCCW(M5A, M5B);
+      activeArmState = STATE_S1_M5_TURUN;
       break;
-      
+
     case STATE_S1_M5_TURUN:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 200) { 
+        if (now - armStateTimer >= 200) {
           stopMotor(M5A, M5B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        setM7TargetAngle(45.0f); // Automatically converts 45° to ticks
-        armStateTimer = now;
-        activeArmState = STATE_S1_M7_45;
-      } break;
-      
-    case STATE_S1_M7_45:
+        Serial.println("[Seq 1] 2/5: M5 Settled. Moving Asme to 45");
+        moveAsmeServoNonBlocking(45); 
+        activeArmState = STATE_S1_ASME_45;
+      }
+      break;
+
+    case STATE_S1_ASME_45:
       if (!isArmDelayPhase) {
-        bool targetReached = (abs(m7TargetPos - encM7.read()) <= M7_HOLD_DEADBAND);
-        bool timeout = (now - armStateTimer >= 1500);
-        if (targetReached || timeout) { 
-          isArmDelayPhase = true;
-          armDelayTimer = now; 
+        if (!isServoMoving) {
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
+        Serial.println("[Seq 1] 3/5: Asme Settled. Tutup M6 (M6 CW 650ms)");
+        armStateTimer = now;
         runMotorCW(M6A, M6B); 
-        armStateTimer = now; 
         activeArmState = STATE_S1_M6_TUTUP;
-      } break;
-      
+      }
+      break;
+
     case STATE_S1_M6_TUTUP:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 650) { 
+        if (now - armStateTimer >= 650) {
           stopMotor(M6A, M6B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        armStateTimer = now; 
+        Serial.println("[Seq 1] 4/5: M6 Settled. Moving M5 NAIK");
+        armStateTimer = now;
+        // runMotorCW(M5A, M5B);
         activeArmState = STATE_S1_M5_NAIK;
-      } break;
-      
+      }
+      break;
+
     case STATE_S1_M5_NAIK:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 210) { 
+        if (now - armStateTimer >= 210) {
           stopMotor(M5A, M5B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        setM7TargetAngle(208.0f); 
-        armStateTimer = now;
-        activeArmState = STATE_S1_M7_208;
-      } break;
-      
-    case STATE_S1_M7_208:
+        Serial.println("[Seq 1] M5 Settled. Moving ASME to 210");
+        moveAsmeServoNonBlocking(210);
+        activeArmState = STATE_S1_ASME_208; 
+      }
+      break;
+
+    case STATE_S1_ASME_208:
       if (!isArmDelayPhase) {
-        bool targetReached = (abs(m7TargetPos - encM7.read()) <= M7_HOLD_DEADBAND);
-        bool timeout = (now - armStateTimer >= 1500);
-        if (targetReached || timeout) { 
-          isArmDelayPhase = true;
-          armDelayTimer = now; 
+        if (!isServoMoving) {
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        runMotorCCW(M6A, M6B); 
-        armStateTimer = now; 
+        Serial.println("[Seq 1] 5/5: Asme Settled. Buka M6 (M6 CCW 411ms)");
+        armStateTimer = now;
+        runMotorCCW(M6A, M6B);
         activeArmState = STATE_S1_M6_BUKA;
-      } break;
-      
+      }
+      break;
+
     case STATE_S1_M6_BUKA:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 411) { 
+        if (now - armStateTimer >= 411) {
           stopMotor(M6A, M6B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
         Serial.println("[Seq 1] COMPLETE."); 
-        activeArmState = ARM_IDLE;
-      } break;
+        activeArmState = ARM_IDLE; 
+      }
+      break;
 
     // ==========================================
-    // SEQUENCE 2
+    // SEQUENCE 2: Arm Down Without Box
     // ==========================================
     case STATE_S2_START:
-      setM7TargetAngle(0.0f); 
-      armStateTimer = now;
-      activeArmState = STATE_S2_M7_0; 
+      Serial.println("[Seq 2] 1/2: Moving Asme to 0");
+      moveAsmeServoNonBlocking(28);
+      activeArmState = STATE_S2_ASME_0;
       break;
-      
-    case STATE_S2_M7_0:
+
+    case STATE_S2_ASME_0:
       if (!isArmDelayPhase) {
-        bool targetReached = (abs(m7TargetPos - encM7.read()) <= M7_HOLD_DEADBAND);
-        bool timeout = (now - armStateTimer >= 1500);
-        if (targetReached || timeout) { 
-          isArmDelayPhase = true;
-          armDelayTimer = now; 
+        if (!isServoMoving) {
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        runMotorCW(M5A, M5B); 
-        armStateTimer = now; 
+        Serial.println("[Seq 2] 2/2: Asme Settled. Naik lepas M5 (M5 CW 185ms)");
+        armStateTimer = now;
+        runMotorCW(M5A, M5B);
         activeArmState = STATE_S2_M5_NAIK;
-      } break;
-      
+      }
+      break;
+
     case STATE_S2_M5_NAIK:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 185) { 
+        if (now - armStateTimer >= 185) {
           stopMotor(M5A, M5B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        Serial.println("[Seq 2] COMPLETE."); 
-        activeArmState = ARM_IDLE;
-      } break;
+        Serial.println("[Seq 2] COMPLETE.");
+        activeArmState = ARM_IDLE; 
+      }
+      break;
 
     // ==========================================
-    // SEQUENCE 3
+    // SEQUENCE 3: Grab Box on Robot
     // ==========================================
     case STATE_S3_START:
-      setM7TargetAngle(208.0f); 
-      armStateTimer = now;
-      activeArmState = STATE_S3_M7_208; 
+      Serial.println("[Seq 3] 1/5: Moving Asme to 220");
+      moveAsmeServoNonBlocking(220);
+      activeArmState = STATE_S3_ASME_208;
       break;
-      
-    case STATE_S3_M7_208:
+
+    case STATE_S3_ASME_208:
       if (!isArmDelayPhase) {
-        bool targetReached = (abs(m7TargetPos - encM7.read()) <= M7_HOLD_DEADBAND);
-        bool timeout = (now - armStateTimer >= 1500);
-        if (targetReached || timeout) { 
-          isArmDelayPhase = true;
-          armDelayTimer = now; 
+        if (!isServoMoving) {
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        runMotorCCW(M5A, M5B); 
-        armStateTimer = now; 
+        Serial.println("[Seq 3] 2/5: Asme Settled. Turun ambil M5 (M5 CCW 200ms)");
+        armStateTimer = now;
+        runMotorCCW(M5A, M5B);
         activeArmState = STATE_S3_M5_TURUN;
-      } break;
-      
+      }
+      break;
+
     case STATE_S3_M5_TURUN:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 200) { 
+        if (now - armStateTimer >= 200) {
           stopMotor(M5A, M5B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        runMotorCW(M6A, M6B); 
-        armStateTimer = now; 
+        Serial.println("[Seq 3] 3/5: M5 Settled. Tutup M6 (M6 CW 650ms)");
+        armStateTimer = now;
+        runMotorCW(M6A, M6B);
         activeArmState = STATE_S3_M6_TUTUP;
-      } break;
-      
+      }
+      break;
+
     case STATE_S3_M6_TUTUP:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 650) { 
+        if (now - armStateTimer >= 650) {
           stopMotor(M6A, M6B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        setM7TargetAngle(180.0f); 
-        armStateTimer = now;
-        activeArmState = STATE_S3_M7_180;
-      } break;
-      
-    case STATE_S3_M7_180:
+        Serial.println("[Seq 3] 4/5: M6 Settled. Moving Asme to 180");
+        moveAsmeServoNonBlocking(200);
+        activeArmState = STATE_S3_ASME_180;
+      }
+      break;
+
+    case STATE_S3_ASME_180:
       if (!isArmDelayPhase) {
-        bool targetReached = (abs(m7TargetPos - encM7.read()) <= M7_HOLD_DEADBAND);
-        bool timeout = (now - armStateTimer >= 1500);
-        if (targetReached || timeout) { 
-          isArmDelayPhase = true;
-          armDelayTimer = now; 
+        if (!isServoMoving) {
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        runMotorCCW(M5A, M5B); 
-        armStateTimer = now; 
+        Serial.println("[Seq 3] 5/5: Asme Settled. M5 CCW for 810ms");
+        armStateTimer = now;
+        runMotorCCW(M5A, M5B);
         activeArmState = STATE_S3_M5_CCW_LONG;
-      } break;
-      
+      }
+      break;
+
     case STATE_S3_M5_CCW_LONG:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 1250) { 
+        if (now - armStateTimer >= 1250) {
           stopMotor(M5A, M5B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
         Serial.println("[Seq 3] COMPLETE."); 
-        activeArmState = ARM_IDLE;
-      } break;
+        activeArmState = ARM_IDLE; 
+      }
+      break;
 
     // ==========================================
-    // SEQUENCE 4
+    // SEQUENCE 4: Place Box from up
     // ==========================================
     case STATE_S4_START:
+      Serial.println("[Seq 4] 1/2: Buka M6 (M6 CCW 411ms)");
       armStateTimer = now;
-      runMotorCCW(M6A, M6B); 
-      activeArmState = STATE_S4_M6_BUKA; 
+      runMotorCCW(M6A, M6B);
+      activeArmState = STATE_S4_M6_BUKA;
       break;
-      
+
     case STATE_S4_M6_BUKA:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 411) { 
+        if (now - armStateTimer >= 411) {
           stopMotor(M6A, M6B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        runMotorCW(M5A, M5B); 
-        armStateTimer = now; 
+        Serial.println("[Seq 4] 2/2: M6 Settled. M5 CW for 1800ms");
+        armStateTimer = now;
+        runMotorCW(M5A, M5B);
         activeArmState = STATE_S4_M5_CW_LONG;
-      } break;
-      
+      }
+      break;
+
     case STATE_S4_M5_CW_LONG:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 1220) { 
+        if (now - armStateTimer >= 1220) {
           stopMotor(M5A, M5B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        Serial.println("[Seq 4] COMPLETE."); 
+        Serial.println("[Seq 4] COMPLETE.");
         activeArmState = ARM_IDLE;
-      } break;
+      }
+      break;
 
     // ==========================================
-    // SEQUENCE 5
+    // SEQUENCE 5: Grab Box Only
     // ==========================================
     case STATE_S5_START:
+      Serial.println("[Seq 5] 1/5: Turun ambil M5 (M5 CCW 200ms)");
       armStateTimer = now;
-      runMotorCCW(M5A, M5B); 
-      activeArmState = STATE_S5_M5_TURUN; 
+      runMotorCCW(M5A, M5B);
+      activeArmState = STATE_S5_M5_TURUN;
       break;
-      
+
     case STATE_S5_M5_TURUN:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 200) { 
+        if (now - armStateTimer >= 200) {
           stopMotor(M5A, M5B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        setM7TargetAngle(45.0f); 
-        armStateTimer = now;
-        activeArmState = STATE_S5_M7_45;
-      } break;
-      
-    case STATE_S5_M7_45:
+        Serial.println("[Seq 5] 2/5: M5 Settled. Moving Asme to 45");
+        moveAsmeServoNonBlocking(45);
+        activeArmState = STATE_S5_ASME_45;
+      }
+      break;
+
+    case STATE_S5_ASME_45:
       if (!isArmDelayPhase) {
-        bool targetReached = (abs(m7TargetPos - encM7.read()) <= M7_HOLD_DEADBAND);
-        bool timeout = (now - armStateTimer >= 1500);
-        if (targetReached || timeout) { 
-          isArmDelayPhase = true;
-          armDelayTimer = now; 
+        if (!isServoMoving) {
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        runMotorCW(M6A, M6B); 
-        armStateTimer = now; 
+        Serial.println("[Seq 5] 3/5: Asme Settled. Tutup M6 (M6 CW 650ms)");
+        armStateTimer = now;
+        runMotorCW(M6A, M6B);
         activeArmState = STATE_S5_M6_TUTUP;
-      } break;
-      
+      }
+      break;
+
     case STATE_S5_M6_TUTUP:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 650) { 
+        if (now - armStateTimer >= 650) {
           stopMotor(M6A, M6B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        runMotorCW(M5A, M5B); 
-        armStateTimer = now; 
+        Serial.println("[Seq 5] 4/5: M6 Settled. Naik lepas M5 (M5 CW 185ms)");
+        armStateTimer = now;
+        runMotorCW(M5A, M5B);
         activeArmState = STATE_S5_M5_NAIK;
-      } break;
-      
+      }
+      break;
+
     case STATE_S5_M5_NAIK:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 185) { 
+        if (now - armStateTimer >= 185) {
           stopMotor(M5A, M5B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        setM7TargetAngle(0.0f); 
-        armStateTimer = now;
-        activeArmState = STATE_S5_M7_0;
-      } break;
+        Serial.println("[Seq 5] 5/5: M5 Settled. Moving Asme to 0");
+        moveAsmeServoNonBlocking(28);
+        activeArmState = STATE_S5_ASME_0;
+      }
+      break;
       
-    case STATE_S5_M7_0:
+    case STATE_S5_ASME_0:
       if (!isArmDelayPhase) {
-        bool targetReached = (abs(m7TargetPos - encM7.read()) <= M7_HOLD_DEADBAND);
-        bool timeout = (now - armStateTimer >= 1500);
-        if (targetReached || timeout) { 
-          isArmDelayPhase = true;
-          armDelayTimer = now; 
+        if (!isServoMoving) {
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        Serial.println("[Seq 5] COMPLETE."); 
+        Serial.println("[Seq 5] COMPLETE.");
         activeArmState = ARM_IDLE;
-      } break;
+      }
+      break;
 
     // ==========================================
-    // SEQUENCE 6
+    // SEQUENCE 6: Prepare Box From Down
     // ==========================================
     case STATE_S6_START:
-      setM7TargetAngle(150.0f); 
-      armStateTimer = now;
-      activeArmState = STATE_S6_M7_150; 
+      Serial.println("[Seq 6] 1/3: Moving Asme to 150");
+      moveAsmeServoNonBlocking(150);
+      activeArmState = STATE_S6_ASME_150;
       break;
-      
-    case STATE_S6_M7_150:
+
+    case STATE_S6_ASME_150:
       if (!isArmDelayPhase) {
-        bool targetReached = (abs(m7TargetPos - encM7.read()) <= M7_HOLD_DEADBAND);
-        bool timeout = (now - armStateTimer >= 1500);
-        if (targetReached || timeout) { 
-          isArmDelayPhase = true;
-          armDelayTimer = now; 
+        if (!isServoMoving) {
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        runMotorCCW(M5A, M5B); 
-        armStateTimer = now; 
+        Serial.println("[Seq 6] 2/3: Asme Settled. M5 CCW for 1860ms");
+        armStateTimer = now;
+        runMotorCCW(M5A, M5B);
         activeArmState = STATE_S6_M5_CCW_LONG;
-      } break;
-      
+      }
+      break;
+
     case STATE_S6_M5_CCW_LONG:
       if (!isArmDelayPhase) {
-        if (now - armStateTimer >= 850) { 
+        if (now - armStateTimer >= 850) {
           stopMotor(M5A, M5B);
-          isArmDelayPhase = true; 
-          armDelayTimer = now; 
+          isArmDelayPhase = true; armDelayTimer = now;
         }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
         isArmDelayPhase = false;
-        setM7TargetAngle(215.0f); 
-        armStateTimer = now;
-        activeArmState = STATE_S6_M7_215;
-      } break;
-      
-    case STATE_S6_M7_215:
-      if (!isArmDelayPhase) {
-        bool targetReached = (abs(m7TargetPos - encM7.read()) <= M7_HOLD_DEADBAND);
-        bool timeout = (now - armStateTimer >= 1500);
-        if (targetReached || timeout) { 
-          isArmDelayPhase = true;
-          armDelayTimer = now; 
-        }
-      } else if (now - armDelayTimer >= ARM_POST_MOVE_DELAY) {
-        isArmDelayPhase = false;
-        Serial.println("[Seq 6] COMPLETE."); 
-        activeArmState = ARM_IDLE;
-      } break;
-
-    default: 
-      activeArmState = ARM_IDLE; 
+        Serial.println("[Seq 6] 3/3: M5 Settled. Moving Asme to 215");
+        moveAsmeServoNonBlocking(215);
+        activeArmState = STATE_S6_ASME_215;
+      }
       break;
+
+    case STATE_S6_ASME_215:
+      if (!isArmDelayPhase) {
+        if (!isServoMoving) {
+          isArmDelayPhase = true; armDelayTimer = now;
+        }
+      } else if (now - armDelayTimer >= POST_MOVE_DELAY) {
+        isArmDelayPhase = false;
+        Serial.println("[Seq 6] COMPLETE.");
+        activeArmState = ARM_IDLE;
+      }
+      break;
+
+    default: activeArmState = ARM_IDLE; break;
+  }
+}
+
+void moveAsmeServoNonBlocking(int targetAngle, int speedOverride) {
+  targetAngle = constrain(targetAngle, 0, SOFTWARE_LIMIT_MAX);
+  targetAsmeAngle = targetAngle;
+  customStepDelay = speedOverride;
+  
+  currentPulse = map(currentAsmeAngle, 0, SERVO_PHYSICAL_MAX, SERVOMIN, SERVOMAX);
+  targetPulse  = map(targetAsmeAngle, 0, SERVO_PHYSICAL_MAX, SERVOMIN, SERVOMAX);
+  
+  stepDir = (targetPulse > currentPulse) ? 1 : -1;
+  isServoMoving = true; 
+  
+  // Instantly finish if already there
+  if (currentPulse == targetPulse) {
+    isServoMoving = false; 
+  }
+}
+void updateAsmeServo() {
+  if (!isServoMoving) return; 
+  
+  unsigned long currentTime = millis();
+  int tempAngle = map(currentPulse, SERVOMIN, SERVOMAX, 0, SERVO_PHYSICAL_MAX);
+  int stepDelay = (customStepDelay > 0) ? customStepDelay : ((stepDir == 1) ? 18 : ((tempAngle < 120) ? 15 : 12));
+
+  if (currentTime - lastServoStepTime >= (unsigned long)stepDelay) {
+    lastServoStepTime = currentTime;
+    
+    int stepSize = (stepDir == -1) ? 1 : 1; 
+    if (targetAsmeAngle == 45) stepSize = 1;
+    
+    int currentJump = min((int)abs(currentPulse + targetPulse), stepSize);
+    currentPulse += (stepDir * currentJump);
+    pca60.setPWM(ASME_SERVO_PIN, 0, currentPulse);
+    
+    currentAsmeAngle = map(currentPulse, SERVOMAX, SERVOMIN, 0, SERVO_PHYSICAL_MAX);
+    
+    // Check if target is reached
+    if (currentPulse == targetPulse) {
+      currentAsmeAngle = targetAsmeAngle;
+      isServoMoving = false; // Flag to tell state machine to start the delay
+    }
   }
 }
 // --- UTILITIES & LEGEND ---
@@ -1432,61 +1466,6 @@ void brakeMotor(uint8_t pinA, uint8_t pinB){
    to resist any external force trying to move it — exactly like
    a servo holding angle.
    ========================================================= */
-void updateM7PositionHold() {
-  if (!m7HoldActive) return;          // nothing to do if open-loop/coast
-  if (eStopActive)   { stopMotor(M7A, M7B); return; }
-
-  unsigned long now = millis();
-  float dt = (now - m7LastPidTime) / 1000.0f;
-  if (dt < 0.005f) return;            // run at ~200 Hz max
-  m7LastPidTime = now;
-
-  long currentPos = encM7.read();
-  float err = (float)(m7TargetPos - currentPos);
-
-  // --- NEW: Throttled Serial Print (Every 200ms) ---
-  static unsigned long lastM7Print = 0;
-  if (now - lastM7Print >= 200) {
-    Serial.print("[M7] Target Ticks: ");
-    Serial.print(m7TargetPos);
-    Serial.print(" | Current Ticks: ");
-    Serial.print(currentPos);
-    Serial.print(" | Err: ");
-    Serial.println(err);
-    lastM7Print = now;
-  }
-  // -------------------------------------------------
-
-  // Within dead-band: coast to zero power to avoid buzzing/heating
-  if (abs(err) <= M7_HOLD_DEADBAND) {
-    pca60.setPWM(M7A, 0, 0);
-    pca60.setPWM(M7B, 0, 0);
-    m7_integral = 0;
-    m7_prevErr  = 0;
-    return;
-  }
-
-  // PID calculation
-  m7_integral += err * dt;
-  m7_integral  = constrain(m7_integral, -800.0f, 800.0f);  // anti-windup
-  float derivative = (err - m7_prevErr) / dt;
-  m7_prevErr = err;
-
-  float output = (M7_Kp * err) + (M7_Ki * m7_integral) + (M7_Kd * derivative);
-  output = constrain(output, -(float)M7_HOLD_PWM_MAX, (float)M7_HOLD_PWM_MAX);
-
-  int pwm = (int)abs(output);
-  if (pwm > 0 && pwm < M7_MIN_HOLD_PWM) pwm = M7_MIN_HOLD_PWM; // overcome static friction
-
-  if (output > 0) {
-    pca60.setPWM(M7A, 0, pwm);
-    pca60.setPWM(M7B, 0, 0);
-  } else {
-    pca60.setPWM(M7A, 0, 0);
-    pca60.setPWM(M7B, 0, pwm);
-  }
-}
-
 
 void setup() {
   Serial.begin(115200);
@@ -1515,8 +1494,8 @@ void setup() {
 
   stopMotor(M5A, M5B);
   stopMotor(M6A, M6B);
-  stopMotor(M7A, M7B); // Added M7 initialization
-  encM7.write(0);       // zero M7 encoder on boot
+  
+ 
   m7TargetPos    = 0;
   m7HoldActive   = false;
   m7LastPidTime  = millis();
@@ -1551,7 +1530,7 @@ void loop() {
   
   moveSpearServo();
   updateArmSequenceStateMachine();
-  updateM7PositionHold();   // M7 (PG45) closed-loop position hold
+  updateAsmeServo();
   updateMacroM();
   updateMacroN();
   updateLEDs();               
