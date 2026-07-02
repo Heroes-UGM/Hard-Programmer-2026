@@ -22,18 +22,18 @@ int M2B = 12;
 int M3A = 15; // Rear Right
 int M3B = 10;
 int M4A = 4 ; // Rear Left
-int M4B = 9;
+int M4B = 9 ;
 
-int M8A = 5;//Liftng depan
-int M8B = 8;
-int M9A = 6;// Lifting belakang
-int M9B = 7;
+uint8_t M8A = 5 ;//Liftng depan
+uint8_t M8B = 8 ;
+uint8_t M9A = 6 ;// Lifting belakang
+uint8_t M9B = 7 ;
 
 // DC Motors (M5 & M6) Channels on pca60
 #define M5A 11 
 #define M5B 10
-#define M6A 12
-#define M6B 9
+#define M6A 13
+#define M6B 8
 
 Encoder encM1(11, 10);
 Encoder encM2(8, 9);   
@@ -43,8 +43,8 @@ Encoder encM4(5, 4);
 Encoder encD1(36, 37); // X (Strafe)
 Encoder encD2(28, 29); // Y (Forward)
 
-const int frontPneumatic = 23;
-const int backPneumatic  = 22;
+uint8_t frontPneumatic = 23;
+uint8_t backPneumatic  = 22;
 
 /* =========================================================
    ================= SERVO CONFIGURATION ===================
@@ -54,9 +54,8 @@ const int backPneumatic  = 22;
 #define SERVO_FREQ 50 
 
 #define PIN_GRIP 0
-#define PIN_ARM_SPEAR 4
-#define PIN_ARM_BOX 2
-#define ASME_SERVO_PIN 2
+#define PIN_ARM_SPEAR 1
+#define ASME_SERVO_PIN 4
 #define SERVO_PHYSICAL_MAX 300 
 #define SOFTWARE_LIMIT_MAX 300
 
@@ -255,6 +254,46 @@ unsigned long armStateTimer = 0;
 bool isArmDelayPhase = false;
 unsigned long armDelayTimer = 0;
 const unsigned long POST_MOVE_DELAY = 500; 
+
+// ==============================================================================
+// NEW LIFTING SYSTEM CONFIGURATION (Motor + Pneumatic)
+// ==============================================================================
+const int LIFT_MAX_PWM = 2000; // User defined limit for lift
+
+// Encoders (Teensy Pins)
+Encoder encFront(3, 2);
+Encoder encBack(27, 26);
+
+// Teensy Pins for Pneumatics
+const int FRONT_PNEUMATIC_PIN = 23;
+const int BACK_PNEUMATIC_PIN = 22;
+
+// Sequence Timings
+const unsigned long PNEUMATIC_DELAY = 250; 
+const unsigned long TIME_SEQUENCE_DURATION = 1300; 
+
+// ==============================================================================
+// System State Management
+// ==============================================================================
+enum SystemState {
+  STATE_IDLE,
+  STATE_MANUAL,
+  STATE_MANUAL_POS, 
+  
+  // Encoder Sequence States
+  STATE_SEQ_LIFT_MOVING,
+  STATE_SEQ_LIFT_HOLDING,
+  STATE_SEQ_RETRACT_WAIT_PNEUMATIC,
+  STATE_SEQ_RETRACT_MOVING,
+  STATE_SEQ_RETRACT_HOLDING,
+  
+  // Time-Based Sequence States
+  STATE_SEQ_TIME_LIFT_MOVING,
+  STATE_SEQ_TIME_LIFT_HOLDING,           
+  STATE_SEQ_TIME_RETRACT_WAIT_PNEUMATIC,
+  STATE_SEQ_TIME_RETRACT_MOVING,
+  STATE_SEQ_TIME_RETRACT_HOLDING         
+};
 
 // Function Prototypes
 void processIMU();               
@@ -603,8 +642,7 @@ void driveMotor(uint8_t chA, uint8_t chB, float rpm) {
   } 
   else if (rpm < 0) { pca40.setPWM(chA, 0, 0);   pca40.setPWM(chB, 0, pwm);
   } 
-  else              { pca40.setPWM(chA, 0, 0);
-  pca40.setPWM(chB, 0, 0); }
+  else              { pca40.setPWM(chA, 0, 0);   pca40.setPWM(chB, 0, 0); }
 }
 
 void outputMotors() {
@@ -617,227 +655,6 @@ void outputMotors() {
   driveMotor(M2A, M2B, outRpm2); 
   driveMotor(M3A, M3B, outRpm3);
   driveMotor(M4A, M4B, outRpm4); 
-}
-
-/* =========================================================
-   ================= COMMAND PARSER & DEBUG ================
-   ========================================================= */
-void readInput() {
-  if (Serial.available()) {
-    String line = Serial.readStringUntil('\n');
-    line.trim();
-    if(line.length() < 1) return;
-
-    char cmd = line.charAt(0);
-
-    switch(cmd) {
-      case 'j': if (activeArmState == ARM_IDLE) { activeArmState = STATE_S1_START; isArmDelayPhase = false; } break;
-      case 'k': if (activeArmState == ARM_IDLE) { activeArmState = STATE_S2_START; isArmDelayPhase = false; } break;
-      case 'l': if (activeArmState == ARM_IDLE) { activeArmState = STATE_S3_START; isArmDelayPhase = false; } break;
-      case 'm': if (activeArmState == ARM_IDLE) { activeArmState = STATE_S4_START; isArmDelayPhase = false; } break;
-      case 'n': if (activeArmState == ARM_IDLE) { activeArmState = STATE_S5_START; isArmDelayPhase = false; } break;
-      case 'o': if (activeArmState == ARM_IDLE) { activeArmState = STATE_S6_START; isArmDelayPhase = false; } break;
-      
-      case '1': 
-        runMotorCW(M5A, M5B);
-        if (!m5ManualRunning) { m5ManualStart = millis(); m5ManualRunning = true; Serial.println("M5 CW Start");
-        }
-        break; 
-      case '2': 
-        runMotorCCW(M5A, M5B);
-        if (!m5ManualRunning) { m5ManualStart = millis(); m5ManualRunning = true; Serial.println("M5 CCW Start");
-        }
-        break; 
-      case '0': 
-        stopMotor(M5A, M5B);
-        if (m5ManualRunning) {
-          Serial.print("M5 Stop. Duration: "); Serial.print(millis() - m5ManualStart);
-          Serial.println(" ms");
-          m5ManualRunning = false;
-        }
-        break;
-
-      case '4': 
-        runMotorCW(M6A, M6B);
-        if (!m6ManualRunning) { m6ManualStart = millis(); m6ManualRunning = true; Serial.println("M6 CW Start");
-        }
-        break; 
-      case '5': 
-        runMotorCCW(M6A, M6B);
-        if (!m6ManualRunning) { m6ManualStart = millis(); m6ManualRunning = true; Serial.println("M6 CCW Start");
-        }
-        break; 
-      case '3': 
-        stopMotor(M6A, M6B);
-        if (m6ManualRunning) {
-          Serial.print("M6 Stop. Duration: "); Serial.print(millis() - m6ManualStart);
-          Serial.println(" ms");
-          m6ManualRunning = false;
-        }
-        break;
-
-      case 't': // Test key
-          Serial.println("[TEST] Commanding M7 to 90 degrees");
-          setM7TargetAngle(90.0f); 
-        break;
-      case '?':
-        printCommandMenu();
-        break;
-
-      case 'M': 
-        if(!eStopActive && !runningMacroM && !runningMacroN) {
-          runningMacroM = true;
-          macroStep = 1; macroTimer = 0; 
-          Serial.println("[MACRO] STARTING TEMPLATE M...");
-          triggerBuzzer(150);
-        }
-        break;
-      case 'N': 
-        if(!eStopActive && !runningMacroN && !runningMacroM) {
-          runningMacroN = true;
-          macroStepN = 1; macroTimerN = 0; 
-          Serial.println("[MACRO] STARTING TEMPLATE N...");
-          triggerBuzzer(150);
-        }
-        break;
-
-      case 'G': { 
-        float fwd_val = 0.0, strf_val = 0.0, turn_deg = 0.0;
-        if (sscanf(line.c_str(), "G %f %f %f", &fwd_val, &strf_val, &turn_deg) == 3) {
-          startRelativeMove(fwd_val, strf_val, turn_deg * (PI / 180.0));
-          triggerBuzzer(50);
-        } else {
-          Serial.println("[ERROR] Format G salah! Gunakan: G <fwd> <strafe> <turn_deg>");
-        }
-        break;
-      }
-
-      case 'V': { 
-        int pin = 0, angle = 0;
-        if (sscanf(line.c_str(), "V %d %d", &pin, &angle) == 2) {
-          moveServo(pin, angle);
-        } else {
-          Serial.println("[ERROR] Format V salah! Gunakan: V <pin> <angle>");
-        }
-        break;
-      }
-
-      case 'P': { 
-        int frontState = 0, backState = 0;
-        if (sscanf(line.c_str(), "P %d %d", &frontState, &backState) == 2) {
-          digitalWrite(frontPneumatic, frontState);
-          digitalWrite(backPneumatic, backState);
-          if( frontState  == 1 || backState ==0) USE_DEADWHEELS= false;
-          else USE_DEADWHEELS = true;
-        } else {
-          Serial.println("[ERROR] Format P salah! Gunakan: P <front> <back>");
-        }
-        break;
-      }
-
-      case 'W': { 
-        int dwState = 0;
-        if (sscanf(line.c_str(), "W %d", &dwState) == 1) {
-          USE_DEADWHEELS = (dwState == 1);
-        }
-        break;
-      }
-
-      case 'B': { 
-        int duration = 0;
-        if (sscanf(line.c_str(), "B %d", &duration) == 1) {
-          triggerBuzzer(duration);
-        }
-        break;
-      }
-
-      case 'L': {
-        int incomingMode = 0;
-        int r_val = 0, g_val = 0, b_val = 0;
-        if (sscanf(line.c_str(), "L %d %d %d %d", &incomingMode, &r_val, &g_val, &b_val) == 4) {
-          customLedMode = incomingMode;
-          customR = constrain(r_val, 0, 255);
-          customG = constrain(g_val, 0, 255);
-          customB = constrain(b_val, 0, 255);
-        } else {
-          Serial.println("[ERROR] Format L salah! Gunakan: L <mode> <r> <g> <b>");
-        }
-        break;
-      }
-      case 'K':{
-        int m1a = 0, m1b = 0, m2a = 0, m2b = 0, m3a = 0, m3b = 0, m4a = 0, m4b = 0;
-        if (sscanf(line.c_str(), "K %d %d %d %d %d %d %d %d", &m1a, &m1b, &m2a, &m2b, &m3a, &m3b, &m4a, &m4b) == 8){
-        M1A = m1a;
-        M1B = m1b;
-        M2A = m2a;
-        M2B = m2b;
-        M3A = m3a;
-        M3B = m3b;
-        M4A = m4a;
-        M4B = m4b;
-        }else {
-          Serial.println("[ERROR] Format K salah! Gunakan: K <m1a> <m1b> <m2a> <m2b> <m3a> <m3b> <m4a> <m4b>");
-        }
-      break;
-      }
-      
-      case 'X': {
-        int maxSpeed = 0;
-        if (sscanf(line.c_str(), "X %d", &maxSpeed) == 1) {
-          SPEED_LIMIT = constrain(maxSpeed, 20.0, 220.0);
-        }else {
-          Serial.println("[ERROR] Format X salah! Gunakan: X <speedLimit>");
-        }
-        break;
-      }
-      case 'S': 
-          eStopActive = !eStopActive;
-          runningMacroM = 0;
-          runningMacroN = 0;
-          activeArmState = ARM_IDLE;
-          customLedMode = 0;
-          stopMotor(M5A, M5B);
-          stopMotor(M6A, M6B);
-          m7HoldActive = false;
-          m7Running    = false;
-          target_forward = acc_forward;
-          target_strafe = acc_strafe;
-          target_turn = acc_theta;
-          triggerBuzzer(600);
-          Serial.println("[CMD] EMERGENCY STOP");
-          break;
-
-      case 'Z':
-          eStopActive = false;
-          acc_forward = 0;
-          acc_strafe = 0;
-          acc_theta = 0;
-          target_forward = 0;
-          target_strafe = 0;
-          target_turn = 0;
-          runningMacroM = false;
-          runningMacroN = false;
-          activeArmState = ARM_IDLE;
-          customLedMode = 0;
-          stopMotor(M5A, M5B);
-          stopMotor(M6A, M6B);
-          m7HoldActive = false;
-          m7Running    = false;
-          triggerBuzzer(200);
-          Serial.println("[CMD] SYSTEM RESET & ODOM ZEROED");
-          break;
-    }
-  }
-}
-
-void printData() {
-  static unsigned long lastPrint = 0;
-  if (millis() - lastPrint >= 200) { 
-    lastPrint = millis();
-    Serial.printf("ACC -> FWD: %.3f STRF: %.3f T: %.2f | TGT -> FWD: %.3f STRF: %.3f T: %.2f\n", 
-                  acc_forward, acc_strafe, (acc_theta * 180.0/PI), 
-                  target_forward, target_strafe, (target_turn * 180.0/PI));
-  }
 }
 
 /* =========================================================
@@ -1399,6 +1216,7 @@ void moveAsmeServoNonBlocking(int targetAngle, int speedOverride) {
     isServoMoving = false; 
   }
 }
+
 void updateAsmeServo() {
   if (!isServoMoving) return; 
   
@@ -1412,11 +1230,11 @@ void updateAsmeServo() {
     int stepSize = (stepDir == -1) ? 1 : 1; 
     if (targetAsmeAngle == 45) stepSize = 1;
     
-    int currentJump = min((int)abs(currentPulse + targetPulse), stepSize);
+    int currentJump = min((int)abs(targetPulse - currentPulse), stepSize);
     currentPulse += (stepDir * currentJump);
     pca60.setPWM(ASME_SERVO_PIN, 0, currentPulse);
     
-    currentAsmeAngle = map(currentPulse, SERVOMAX, SERVOMIN, 0, SERVO_PHYSICAL_MAX);
+    currentAsmeAngle = map(currentPulse, SERVOMIN, SERVOMAX, 0, SERVO_PHYSICAL_MAX);
     
     // Check if target is reached
     if (currentPulse == targetPulse) {
@@ -1457,15 +1275,511 @@ void brakeMotor(uint8_t pinA, uint8_t pinB){
   pca60.setPWM(pinA, 0, 300); pca60.setPWM(pinB, 0, 0);
 }
 
+struct LiftMechanism {
+  String name;
+  uint8_t pwmPinA;
+  uint8_t pwmPinB;
+  uint8_t pneumaticPin;
+  Encoder* encoder;
+  
+  // Instance-specific properties for handling weight variance
+  int liftMaxPWM;
+  int gravityBasePWM;
+  long liftTarget;
+  long retractTarget;
+
+  SystemState state = STATE_IDLE;
+  unsigned long timerStart = 0;
+  unsigned long sequenceTimer = 0;
+  long targetPosition = 0;
+  int activeHoldingPWM = 0; 
+
+  void init() {
+    pinMode(pneumaticPin, OUTPUT);
+    digitalWrite(pneumaticPin, LOW);
+  }
+
+  void setMotorSpeed(int speed) {
+    speed = constrain(speed, -liftMaxPWM, liftMaxPWM);
+    if (speed > 0) {
+      pca40.setPWM(pwmPinA, 0, speed);
+      pca40.setPWM(pwmPinB, 0, 0);
+    } else if (speed < 0) {
+      pca40.setPWM(pwmPinA, 0, 0);
+      pca40.setPWM(pwmPinB, 0, abs(speed));
+    } else {
+      pca40.setPWM(pwmPinA, 0, 0);
+      pca40.setPWM(pwmPinB, 0, 0);
+    }
+  }
+
+  void setPneumatic(bool active) {
+    digitalWrite(pneumaticPin, active ? HIGH : LOW);
+  }
+
+  // --- UNIFIED POSITION LOGIC ---
+  void prepareTarget(long target) {
+    targetPosition = target;
+    if (target >= encoder->read()) {
+      activeHoldingPWM = gravityBasePWM;  
+    } else {
+      activeHoldingPWM = -gravityBasePWM; 
+    }
+  }
+
+  bool runPositionController() {
+    long error = targetPosition - encoder->read();
+    int tolerance = 20; 
+
+    if (error > tolerance) {
+      setMotorSpeed(liftMaxPWM); 
+      return false;
+    } 
+    else if (error < -tolerance) {
+      setMotorSpeed(-liftMaxPWM); 
+      return false;
+    } 
+    else {
+      setMotorSpeed(activeHoldingPWM); 
+      return true; 
+    }
+  }
+
+  // --- MANUAL TARGET CONTROL ---
+  void setTargetPosition(long target) {
+    timerStart = millis();
+    prepareTarget(target); 
+    state = STATE_MANUAL_POS;
+    Serial.print(name); 
+    Serial.print(" moving to RAW POS target: "); 
+    Serial.println(target);
+  }
+
+  void startManual(int speed) {
+    encoder->write(0);
+    timerStart = millis();
+    state = STATE_MANUAL;
+    setMotorSpeed(speed);
+    Serial.print(name); Serial.println(" Motor Activated. Timer and Encoder reset.");
+  }
+
+  void stopManual() {
+    setMotorSpeed(0);
+    state = STATE_IDLE;
+    unsigned long elapsed = millis() - timerStart;
+    long currentEnc = encoder->read();
+    Serial.print(name); Serial.print(" Motor Deactivated. Time(ms): ");
+    Serial.print(elapsed);
+    Serial.print(" | Enc Count: ");
+    Serial.println(currentEnc);
+  }
+
+  // --- ENCODER SEQUENCE MODES ---
+  void triggerLiftSequence() {
+    encoder->write(0);
+    prepareTarget(liftTarget); // Uses instance-specific target
+    state = STATE_SEQ_LIFT_MOVING;
+    setPneumatic(false);
+    Serial.print(name); Serial.print(" Starting Encoder Lift Sequence to "); Serial.println(liftTarget);
+  }
+
+  void triggerRetractSequence() {
+    setPneumatic(false); 
+    sequenceTimer = millis();
+    state = STATE_SEQ_RETRACT_WAIT_PNEUMATIC;
+    Serial.print(name); Serial.println(" Starting Encoder Retract Sequence. Waiting for pneumatic...");
+  }
+
+  // --- TIME SEQUENCE MODES ---
+  void triggerTimeLiftSequence() {
+    sequenceTimer = millis();
+    state = STATE_SEQ_TIME_LIFT_MOVING;
+    setPneumatic(false);
+    Serial.print(name); Serial.println(" Starting Time-Based Lift Sequence (1300ms)...");
+  }
+
+  void triggerTimeRetractSequence() {
+    setPneumatic(false);
+    sequenceTimer = millis();
+    state = STATE_SEQ_TIME_RETRACT_WAIT_PNEUMATIC;
+    Serial.print(name); Serial.println(" Starting Time-Based Retract Sequence. Waiting for pneumatic...");
+  }
+
+  void update() {
+    switch (state) {
+      case STATE_IDLE:
+      case STATE_MANUAL:
+        break;
+
+      case STATE_MANUAL_POS: 
+        runPositionController(); 
+        break;
+
+      // ================= LIFTING (ENCODER) =================
+      case STATE_SEQ_LIFT_MOVING:
+        if (runPositionController()) { 
+          setPneumatic(true); 
+          sequenceTimer = millis();
+          state = STATE_SEQ_LIFT_HOLDING;
+          Serial.print(name); Serial.println(" Lift target reached. Holding position & locking pneumatic.");
+        }
+        break;
+
+      case STATE_SEQ_LIFT_HOLDING:
+        setMotorSpeed(activeHoldingPWM); 
+        if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
+          setMotorSpeed(0); 
+          state = STATE_IDLE;
+          Serial.print(name); Serial.println(" Pneumatic locked safely. Motor deactivated.");
+        }
+        break;
+
+      // ================= RETRACTING (ENCODER) =================
+      case STATE_SEQ_RETRACT_WAIT_PNEUMATIC:
+        if ((millis() - sequenceTimer >= PNEUMATIC_DELAY) && runPositionController()) {
+          prepareTarget(retractTarget); // Uses instance-specific target
+          state = STATE_SEQ_RETRACT_MOVING;
+          Serial.print(name); Serial.print(" Pneumatic retracted. Lowering to target "); Serial.println(retractTarget);
+        }
+        break;
+
+      case STATE_SEQ_RETRACT_MOVING:
+        if (runPositionController()) {
+          sequenceTimer = millis();
+          state = STATE_SEQ_RETRACT_HOLDING;
+          Serial.print(name); Serial.println(" Retract target reached. Holding briefly.");
+        }
+        break;
+
+      case STATE_SEQ_RETRACT_HOLDING:
+        setMotorSpeed(activeHoldingPWM); 
+        if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
+          setMotorSpeed(0);
+          state = STATE_IDLE;
+          Serial.print(name); Serial.println(" Retract complete. Motor deactivated.");
+        }
+        break;
+
+      // ================= LIFTING (TIME) =================
+      case STATE_SEQ_TIME_LIFT_MOVING:
+        setMotorSpeed(liftMaxPWM); 
+        if (millis() - sequenceTimer >= TIME_SEQUENCE_DURATION) {
+          setPneumatic(true); 
+          sequenceTimer = millis();
+          state = STATE_SEQ_TIME_LIFT_HOLDING; 
+          Serial.print(name); Serial.println(" 1300ms Lift time reached. Firing pneumatic & holding steady.");
+        }
+        break;
+
+      case STATE_SEQ_TIME_LIFT_HOLDING:
+        setMotorSpeed(gravityBasePWM); 
+        if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
+          setMotorSpeed(0); 
+          state = STATE_IDLE;
+          Serial.print(name); Serial.println(" Pneumatic locked safely. Motor deactivated.");
+        }
+        break;
+
+      // ================= RETRACTING (TIME) =================
+      case STATE_SEQ_TIME_RETRACT_WAIT_PNEUMATIC:
+        if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
+          sequenceTimer = millis();
+          state = STATE_SEQ_TIME_RETRACT_MOVING;
+          Serial.println(" Pneumatic retracted. Lowering for 1300ms...");
+        }
+        break;
+
+      case STATE_SEQ_TIME_RETRACT_MOVING:
+        setMotorSpeed(-liftMaxPWM); 
+        if (millis() - sequenceTimer >= TIME_SEQUENCE_DURATION) {
+          sequenceTimer = millis();
+          state = STATE_SEQ_TIME_RETRACT_HOLDING; 
+          Serial.print(name); Serial.println(" 1300ms Retract time reached. Waiting briefly.");
+        }
+        break;
+
+      case STATE_SEQ_TIME_RETRACT_HOLDING:
+        setMotorSpeed(-gravityBasePWM); 
+        if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
+          setMotorSpeed(0);
+          state = STATE_IDLE;
+          Serial.print(name); Serial.println(" Retract complete. Motor deactivated.");
+        }
+        break;
+    }
+  }
+};
+
+// ==============================================================================
+// Instantiate Mechanisms with Specific Targets & Weights
+// ==============================================================================
+// Structure initialization matches: { Name, PinA, PinB, PneumaticPin, EncoderObj, HoldPWM, LiftTarget, RetractTarget }
+LiftMechanism frontLift = {
+  "FRONT", M8A, M8B, FRONT_PNEUMATIC_PIN, &encFront,
+  2400, // Lift max pwm 
+  600,  // Increased Hold PWM to counter weight/slip
+  2380, // Specific Front target count
+  0     // Front retract target
+};
+
+LiftMechanism backLift  = {
+  "BACK",  M9A, M9B, BACK_PNEUMATIC_PIN,  &encBack,  
+  2000, // Lift max pwm
+  250,  // Hold PWM
+  2380, // Specific Back target count
+  0     // Back retract target
+};
 
 /* =========================================================
-   ================= M7 (PG45) CLOSED-LOOP HOLD ===========
-   =========================================================
-   Replaces broken ASME servo. When '9' is received, the motor
-   latches its encoder position and this function runs every loop
-   to resist any external force trying to move it — exactly like
-   a servo holding angle.
+   ================= COMMAND PARSER & DEBUG ================
    ========================================================= */
+void readInput() {
+  if (Serial.available()) {
+    String line = Serial.readStringUntil('\n');
+    line.trim();
+    if(line.length() < 1) return;
+
+    String lineUpper = line;
+    lineUpper.toUpperCase();
+
+    if (lineUpper == "FRONT SEQ LIFT") { frontLift.triggerLiftSequence(); return; }
+    if (lineUpper == "BACK SEQ LIFT") { backLift.triggerLiftSequence(); return; }
+    if (lineUpper == "FRONT SEQ RETRACT") { frontLift.triggerRetractSequence(); return; }
+    if (lineUpper == "BACK SEQ RETRACT") { backLift.triggerRetractSequence(); return; }
+    
+    if (lineUpper == "FRONT SEQ TIME LIFT") { frontLift.triggerTimeLiftSequence(); return; }
+    if (lineUpper == "BACK SEQ TIME LIFT") { backLift.triggerTimeLiftSequence(); return; }
+    if (lineUpper == "FRONT SEQ TIME RETRACT") { frontLift.triggerTimeRetractSequence(); return; }
+    if (lineUpper == "BACK SEQ TIME RETRACT") { backLift.triggerTimeRetractSequence(); return; }
+
+    if (lineUpper == "SEQ LIFT") { frontLift.triggerLiftSequence(); backLift.triggerLiftSequence(); return; }
+    if (lineUpper == "SEQ RETRACT") { frontLift.triggerRetractSequence(); backLift.triggerRetractSequence(); return; }
+    if (lineUpper == "SEQ TIME LIFT") { frontLift.triggerTimeLiftSequence(); backLift.triggerTimeLiftSequence(); return; }
+    if (lineUpper == "SEQ TIME RETRACT") { frontLift.triggerTimeRetractSequence(); backLift.triggerTimeRetractSequence(); return; }
+
+    char cmd = line.charAt(0);
+
+    switch(cmd) {
+      case 'j': if (activeArmState == ARM_IDLE) { activeArmState = STATE_S1_START; isArmDelayPhase = false; } break;
+      case 'k': if (activeArmState == ARM_IDLE) { activeArmState = STATE_S2_START; isArmDelayPhase = false; } break;
+      case 'l': if (activeArmState == ARM_IDLE) { activeArmState = STATE_S3_START; isArmDelayPhase = false; } break;
+      case 'm': if (activeArmState == ARM_IDLE) { activeArmState = STATE_S4_START; isArmDelayPhase = false; } break;
+      case 'n': if (activeArmState == ARM_IDLE) { activeArmState = STATE_S5_START; isArmDelayPhase = false; } break;
+      case 'o': if (activeArmState == ARM_IDLE) { activeArmState = STATE_S6_START; isArmDelayPhase = false; } break;
+      
+      case '1': 
+        runMotorCW(M5A, M5B);
+        if (!m5ManualRunning) { m5ManualStart = millis(); m5ManualRunning = true; Serial.println("M5 CW Start");
+        }
+        break; 
+      case '2': 
+        runMotorCCW(M5A, M5B);
+        if (!m5ManualRunning) { m5ManualStart = millis(); m5ManualRunning = true; Serial.println("M5 CCW Start");
+        }
+        break; 
+      case '0': 
+        stopMotor(M5A, M5B);
+        if (m5ManualRunning) {
+          Serial.print("M5 Stop. Duration: "); Serial.print(millis() - m5ManualStart);
+          Serial.println(" ms");
+          m5ManualRunning = false;
+        }
+        break;
+
+      case '4': 
+        runMotorCW(M6A, M6B);
+        if (!m6ManualRunning) { m6ManualStart = millis(); m6ManualRunning = true; Serial.println("M6 CW Start");
+        }
+        break; 
+      case '5': 
+        runMotorCCW(M6A, M6B);
+        if (!m6ManualRunning) { m6ManualStart = millis(); m6ManualRunning = true; Serial.println("M6 CCW Start");
+        }
+        break; 
+      case '3': 
+        stopMotor(M6A, M6B);
+        if (m6ManualRunning) {
+          Serial.print("M6 Stop. Duration: "); Serial.print(millis() - m6ManualStart);
+          Serial.println(" ms");
+          m6ManualRunning = false;
+        }
+        break;
+
+      case '?':
+        printCommandMenu();
+        break;
+
+      case 'M': 
+        if(!eStopActive && !runningMacroM && !runningMacroN) {
+          runningMacroM = true;
+          macroStep = 1; macroTimer = 0; 
+          Serial.println("[MACRO] STARTING TEMPLATE M...");
+          triggerBuzzer(150);
+        }
+        break;
+      case 'N': 
+        if(!eStopActive && !runningMacroN && !runningMacroM) {
+          runningMacroN = true;
+          macroStepN = 1; macroTimerN = 0; 
+          Serial.println("[MACRO] STARTING TEMPLATE N...");
+          triggerBuzzer(150);
+        }
+        break;
+
+      case 'G': { 
+        float fwd_val = 0.0, strf_val = 0.0, turn_deg = 0.0;
+        if (sscanf(line.c_str(), "G %f %f %f", &fwd_val, &strf_val, &turn_deg) == 3) {
+          startRelativeMove(fwd_val, strf_val, turn_deg * (PI / 180.0));
+          triggerBuzzer(50);
+        } else {
+          Serial.println("[ERROR] Format G salah! Gunakan: G <fwd> <strafe> <turn_deg>");
+        }
+        break;
+      }
+
+      case 'V': { 
+        int pin = 0, angle = 0;
+        if (sscanf(line.c_str(), "V %d %d", &pin, &angle) == 2) {
+          if(pin == PIN_ARM_SPEAR || PIN_GRIP)  moveServo(pin, angle);
+          else if (pin == ASME_SERVO_PIN) moveAsmeServoNonBlocking(angle);
+        } else {
+          Serial.println("[ERROR] Format V salah! Gunakan: V <pin> <angle>");
+        }
+        break;
+      }
+
+      case 'H': {
+        int frontCmd = 0, backCmd = 0;
+        if (sscanf(line.c_str(), "H %d %d", &frontCmd, &backCmd) == 2) {
+          if (frontCmd == 1) frontLift.startManual(LIFT_MAX_PWM);
+          else if (frontCmd == 0) frontLift.stopManual();
+          
+          if (backCmd == 1) backLift.startManual(LIFT_MAX_PWM);
+          else if (backCmd == 0) backLift.stopManual();
+
+        }
+        break;
+      }
+
+      // ---> UPDATED PNEUMATIC COMMAND (Merges with your existing P) <---
+      case 'P': { 
+        int frontState = 0, backState = 0;
+        if (sscanf(line.c_str(), "P %d %d", &frontState, &backState) == 2) { 
+          // 1. Set the pneumatic objects
+          frontLift.setPneumatic(frontState == 1);
+          backLift.setPneumatic(backState == 1);
+          
+        } else { 
+          Serial.println("[ERROR] Format P salah! Gunakan: P <front> <back>"); 
+        } 
+        break;
+      }
+
+      case 'W': { 
+        int dwState = 0;
+        if (sscanf(line.c_str(), "W %d", &dwState) == 1) {
+          USE_DEADWHEELS = (dwState == 1);
+        }
+        break;
+      }
+
+      case 'B': { 
+        int duration = 0;
+        if (sscanf(line.c_str(), "B %d", &duration) == 1) {
+          triggerBuzzer(duration);
+        }
+        break;
+      }
+
+      case 'L': {
+        int incomingMode = 0;
+        int r_val = 0, g_val = 0, b_val = 0;
+        if (sscanf(line.c_str(), "L %d %d %d %d", &incomingMode, &r_val, &g_val, &b_val) == 4) {
+          customLedMode = incomingMode;
+          customR = constrain(r_val, 0, 255);
+          customG = constrain(g_val, 0, 255);
+          customB = constrain(b_val, 0, 255);
+        } else {
+          Serial.println("[ERROR] Format L salah! Gunakan: L <mode> <r> <g> <b>");
+        }
+        break;
+      }
+      case 'K':{
+        int m1a = 0, m1b = 0, m2a = 0, m2b = 0, m3a = 0, m3b = 0, m4a = 0, m4b = 0;
+        if (sscanf(line.c_str(), "K %d %d %d %d %d %d %d %d", &m1a, &m1b, &m2a, &m2b, &m3a, &m3b, &m4a, &m4b) == 8){
+        M1A = m1a;
+        M1B = m1b;
+        M2A = m2a;
+        M2B = m2b;
+        M3A = m3a;
+        M3B = m3b;
+        M4A = m4a;
+        M4B = m4b;
+        }else {
+          Serial.println("[ERROR] Format K salah! Gunakan: K <m1a> <m1b> <m2a> <m2b> <m3a> <m3b> <m4a> <m4b>");
+        }
+      break;
+      }
+      
+      
+      case 'X': {
+        int maxSpeed = 0;
+        if (sscanf(line.c_str(), "X %d", &maxSpeed) == 1) {
+          SPEED_LIMIT = constrain(maxSpeed, 20.0, 220.0);
+        }else {
+          Serial.println("[ERROR] Format X salah! Gunakan: X <speedLimit>");
+        }
+        break;
+      }
+      case 'S': 
+          eStopActive = !eStopActive;
+          runningMacroM = 0;
+          runningMacroN = 0;
+          activeArmState = ARM_IDLE;
+          customLedMode = 0;
+          stopMotor(M5A, M5B);
+          stopMotor(M6A, M6B);
+          m7HoldActive = false;
+          m7Running    = false;
+          target_forward = acc_forward;
+          target_strafe = acc_strafe;
+          target_turn = acc_theta;
+          triggerBuzzer(600);
+          Serial.println("[CMD] EMERGENCY STOP");
+          break;
+
+      case 'Z':
+          eStopActive = false;
+          acc_forward = 0;
+          acc_strafe = 0;
+          acc_theta = 0;
+          target_forward = 0;
+          target_strafe = 0;
+          target_turn = 0;
+          runningMacroM = false;
+          runningMacroN = false;
+          activeArmState = ARM_IDLE;
+          customLedMode = 0;
+          stopMotor(M5A, M5B);
+          stopMotor(M6A, M6B);
+          m7HoldActive = false;
+          m7Running    = false;
+          triggerBuzzer(200);
+          Serial.println("[CMD] SYSTEM RESET & ODOM ZEROED");
+          break;
+    }
+  }
+}
+
+void printData() {
+  static unsigned long lastPrint = 0;
+  if (millis() - lastPrint >= 200) { 
+    lastPrint = millis();
+    Serial.printf("ACC -> FWD: %.3f STRF: %.3f T: %.2f | TGT -> FWD: %.3f STRF: %.3f T: %.2f\n", 
+                  acc_forward, acc_strafe, (acc_theta * 180.0/PI), 
+                  target_forward, target_strafe, (target_turn * 180.0/PI));
+  }
+}
 
 void setup() {
   Serial.begin(115200);
@@ -1496,9 +1810,8 @@ void setup() {
   stopMotor(M6A, M6B);
   
  
-  m7TargetPos    = 0;
-  m7HoldActive   = false;
-  m7LastPidTime  = millis();
+  frontLift.init();
+  backLift.init();
 
   targetGripAngle = gripOpen;
   targetArmAngle  = armUp;
@@ -1534,6 +1847,10 @@ void loop() {
   updateMacroM();
   updateMacroN();
   updateLEDs();               
-  updateBuzzer();             
-  printData();                
+  updateBuzzer();
+
+  frontLift.update();
+  backLift.update();             
+  printData();     
+
 }
