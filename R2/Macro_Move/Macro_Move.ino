@@ -330,7 +330,9 @@ void startRelativeMove(float fwd_delta, float strf_delta, float turn_delta) {
   target_turn    = acc_theta   + turn_delta;
   settlingStartTime = 0;
   
-  currentState = FORWARD_BACK; 
+  if      (abs(turn)  > 0.05)       currentState = TURNING;
+  else if (abs(strf)  > abs(fwd))   currentState = STRAFE;
+  else                               currentState = FORWARD_BACK;
 }
 
 void moveServo(uint8_t pin, int targetAngle) {
@@ -481,10 +483,15 @@ void readEncodersAndFuse() {
     bool pneumaticsDeployed = digitalRead(frontPneumatic) || digitalRead(backPneumatic);
 
     if (USE_DEADWHEELS && !pneumaticsDeployed) {
-      float rawStrafe  = dd1 * DEAD_SCALE;
-      float rawForward = dd2 * DEAD_SCALE; 
-      dX_forward = rawForward - (dTheta * DW_OFFSET_Y); 
-      dY_lateral = rawStrafe - (dTheta * DW_OFFSET_X);
+    float rawStrafe  = dd1 * DEAD_SCALE;
+    float rawForward = dd2 * DEAD_SCALE;
+
+    // ADD: remove forward-motion cross-talk on strafe wheel
+    const float STRAFE_SKEW_FACTOR = 0.1f; // tune on hardware
+    rawStrafe -= (rawForward * STRAFE_SKEW_FACTOR);
+
+    dX_forward = rawForward - (dTheta * DW_OFFSET_Y);
+    dY_lateral = rawStrafe  - (dTheta * DW_OFFSET_X);
     } 
     else {
       float dist_FL = dm1 * MOTOR_SCALE;
@@ -752,14 +759,14 @@ void updateMacroN() {
   switch (macroStepN) {
     case 1: 
       Serial.println("[MACRO-N-1] Extending BOTH pneumatics (HIGH)...");
-      digitalWrite(frontPneumatic, HIGH);
-      digitalWrite(backPneumatic, HIGH);
+      frontLift.triggerLiftSequence();
+      backLift.triggerLiftSequence();
       USE_DEADWHEELS = false; 
       macroTimerN = millis();
       macroStepN = 2;
       break;
     case 2:
-      if (millis() - macroTimerN >= 5000) {
+      if (millis() - macroTimerN >= 1600) {
         Serial.println("[MACRO-N-2] Pneu Extend complete. Moving Forward 45cm...");
         startRelativeMove(0.45, 0.0, 0.0);
         macroStepN = 3;
@@ -768,7 +775,7 @@ void updateMacroN() {
     case 3:
       if (currentState == IDLE) {
         Serial.println("[MACRO-N-3] Arrived. Retracting FRONT pneumatic (LOW)...");
-        digitalWrite(frontPneumatic, LOW);
+        frontLift.triggerRetractSequence();
         macroTimerN = millis(); 
         macroStepN = 4;
       }
@@ -783,7 +790,7 @@ void updateMacroN() {
     case 5:
       if (currentState == IDLE) {
         Serial.println("[MACRO-N-5] Arrived. Retracting BACK pneumatic (LOW)...");
-        digitalWrite(backPneumatic, LOW);
+        backLift.triggerRetractSequence();
         macroTimerN = millis(); 
         macroStepN = 6;
       }
@@ -800,6 +807,7 @@ void updateMacroN() {
         Serial.println("[MACRO-N] SEQUENCE COMPLETED SUCCESSFULLY!");
         triggerBuzzer(300); 
         runningMacroN = false; 
+        USE_DEADWHEELS = true;   // ADD
         macroStepN = 0;
       }
       break;
@@ -1259,12 +1267,14 @@ void printCommandMenu() {
 void runMotorCW(uint8_t pinA, uint8_t pinB) {
   if (pinA == 13){
     pca60.setPWM(pinA, 0, 3482); pca60.setPWM(pinB, 0, 0);
+    return;
   }
   pca60.setPWM(pinA, 0, 3482); pca60.setPWM(pinB, 0, 0);
 }
 void runMotorCCW(uint8_t pinA, uint8_t pinB) {
   if (pinA == 13){
     pca60.setPWM(pinA, 0, 0); pca60.setPWM(pinB, 0, 3482);
+    return;
   }
   pca60.setPWM(pinA, 0, 0); pca60.setPWM(pinB, 0, 3482);
 }
@@ -1640,7 +1650,7 @@ void readInput() {
       case 'V': { 
         int pin = 0, angle = 0;
         if (sscanf(line.c_str(), "V %d %d", &pin, &angle) == 2) {
-          if(pin == PIN_ARM_SPEAR || PIN_GRIP)  moveServo(pin, angle);
+          if(pin == PIN_ARM_SPEAR || pin == PIN_GRIP)  moveServo(pin, angle);
           else if (pin == ASME_SERVO_PIN) moveAsmeServoNonBlocking(angle);
         } else {
           Serial.println("[ERROR] Format V salah! Gunakan: V <pin> <angle>");
@@ -1735,6 +1745,8 @@ void readInput() {
           eStopActive = !eStopActive;
           runningMacroM = 0;
           runningMacroN = 0;
+          frontLift.stopManual();   // ADD
+          backLift.stopManual();    // ADD
           activeArmState = ARM_IDLE;
           customLedMode = 0;
           stopMotor(M5A, M5B);
@@ -1758,6 +1770,8 @@ void readInput() {
           target_turn = 0;
           runningMacroM = false;
           runningMacroN = false;
+          frontLift.stopManual();   // ADD
+          backLift.stopManual();    // ADD
           activeArmState = ARM_IDLE;
           customLedMode = 0;
           stopMotor(M5A, M5B);
