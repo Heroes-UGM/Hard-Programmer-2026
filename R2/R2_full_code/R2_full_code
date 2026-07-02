@@ -247,10 +247,6 @@ enum SystemState {
   STATE_SEQ_TIME_RETRACT_HOLDING         
 };
 
-// ==============================================================================
-// System State Management
-// ==============================================================================
-
 struct LiftMechanism {
   String name;
   uint8_t pwmPinA;
@@ -259,6 +255,7 @@ struct LiftMechanism {
   Encoder* encoder;
   
   // Instance-specific properties for handling weight variance
+  int liftMaxPWM;
   int gravityBasePWM;
   long liftTarget;
   long retractTarget;
@@ -275,7 +272,7 @@ struct LiftMechanism {
   }
 
   void setMotorSpeed(int speed) {
-    speed = constrain(speed, -LIFT_MAX_PWM, LIFT_MAX_PWM);
+    speed = constrain(speed, -liftMaxPWM, liftMaxPWM);
     if (speed > 0) {
       pca40.setPWM(pwmPinA, 0, speed);
       pca40.setPWM(pwmPinB, 0, 0);
@@ -307,11 +304,11 @@ struct LiftMechanism {
     int tolerance = 20; 
 
     if (error > tolerance) {
-      setMotorSpeed(LIFT_MAX_PWM); 
+      setMotorSpeed(liftMaxPWM); 
       return false;
     } 
     else if (error < -tolerance) {
-      setMotorSpeed(-LIFT_MAX_PWM); 
+      setMotorSpeed(-liftMaxPWM); 
       return false;
     } 
     else {
@@ -351,6 +348,7 @@ struct LiftMechanism {
 
   // --- ENCODER SEQUENCE MODES ---
   void triggerLiftSequence() {
+    encoder->write(0);
     prepareTarget(liftTarget); // Uses instance-specific target
     state = STATE_SEQ_LIFT_MOVING;
     setPneumatic(false);
@@ -358,7 +356,6 @@ struct LiftMechanism {
   }
 
   void triggerRetractSequence() {
-    prepareTarget(liftTarget+50);
     setPneumatic(false); 
     sequenceTimer = millis();
     state = STATE_SEQ_RETRACT_WAIT_PNEUMATIC;
@@ -437,7 +434,7 @@ struct LiftMechanism {
 
       // ================= LIFTING (TIME) =================
       case STATE_SEQ_TIME_LIFT_MOVING:
-        setMotorSpeed(LIFT_MAX_PWM); 
+        setMotorSpeed(liftMaxPWM); 
         if (millis() - sequenceTimer >= TIME_SEQUENCE_DURATION) {
           setPneumatic(true); 
           sequenceTimer = millis();
@@ -465,7 +462,7 @@ struct LiftMechanism {
         break;
 
       case STATE_SEQ_TIME_RETRACT_MOVING:
-        setMotorSpeed(-LIFT_MAX_PWM); 
+        setMotorSpeed(-liftMaxPWM); 
         if (millis() - sequenceTimer >= TIME_SEQUENCE_DURATION) {
           sequenceTimer = millis();
           state = STATE_SEQ_TIME_RETRACT_HOLDING; 
@@ -490,19 +487,20 @@ struct LiftMechanism {
 // ==============================================================================
 // Structure initialization matches: { Name, PinA, PinB, PneumaticPin, EncoderObj, HoldPWM, LiftTarget, RetractTarget }
 LiftMechanism frontLift = {
-  "FRONT", M8A, M8B, frontPneumatic, &encFront, 
+  "FRONT", M8A, M8B, frontPneumatic, &encFront,
+  2450, // Lift max pwm 
   600,  // Increased Hold PWM to counter weight/slip
-  2350, // Specific Front target count
+  2250, // Specific Front target count
   0     // Front retract target
 };
 
 LiftMechanism backLift  = {
   "BACK",  M9A, M9B, backPneumatic,  &encBack,  
-  300,  // Hold PWM
-  2300, // Specific Back target count
+  2000, // Lift max pwm
+  250,  // Hold PWM
+  2250, // Specific Back target count
   0     // Back retract target
 };
-
 /* =========================================================
    ================= GLOBAL STATE ==========================
    ========================================================= */
@@ -644,6 +642,10 @@ void zeroOdometry() {
   prev_imu_yaw_rad = imu_yaw_rad;
   runningMacroM = false;
   runningMacroN = false;
+  autoSequenceState = 0;
+  downSequenceState = 0;
+  frontLift.stopManual();
+  backLift.stopManual();
   activeArmState = ARM_IDLE;
   customLedMode = 0;
   stopMotor(M5A, M5B);
@@ -1264,12 +1266,13 @@ void updateDownSequence() {
 /* =========================================================
    ================= MICRO-ROS CALLBACKS ===================
    ========================================================= */
+// cmd_vel_callback — swap x/y mapping to match new Vx=forward, Vy=strafe
 void cmd_vel_callback(const void * msgin) {
   const geometry_msgs__msg__Twist * msg = (const geometry_msgs__msg__Twist *)msgin;
-  cmd_vx = -msg->linear.y * 100.0;  // +y_input → strafe right
-  cmd_vy = msg->linear.x * 100.0;  // +x_input → forward
-  cmd_wz = msg->angular.z * 100.0; 
-  last_cmd_vel_time = millis(); 
+  cmd_vx =  msg->linear.x * 100.0;  // +x → forward
+  cmd_vy =  -msg->linear.y * 100.0;  // +y → strafe right
+  cmd_wz =  msg->angular.z * 100.0;
+  last_cmd_vel_time = millis();
 }
 
 void fsm_callback(const void * msgin) {
@@ -1320,7 +1323,9 @@ void fsm_callback(const void * msgin) {
     case 40: 
       if (!eStopActive && autoSequenceState == 0) autoSequenceState = 1; 
       break; 
-    
+    case 41: 
+      if (!eStopActive && downSequenceState == 0) downSequenceState = 1;
+      break;
     // --- MECHANISMS SEQUENCES EXECUTION ---
     case 51: 
       if (activeArmState == ARM_IDLE) { activeArmState = STATE_S1_START; isArmDelayPhase = false; } 
@@ -1463,6 +1468,8 @@ void fsm_callback(const void * msgin) {
           eStopActive = !eStopActive;
           runningMacroM = 0;
           runningMacroN = 0;
+          autoSequenceState = 0;
+          downSequenceState = 0;
           frontLift.stopManual();
           backLift.stopManual();
           activeArmState = ARM_IDLE;
@@ -1635,7 +1642,7 @@ void readEncodersAndFuse() {
       float dist_RR = dm3 * MOTOR_SCALE; float dist_RL = dm4 * MOTOR_SCALE;
       
       dX_forward = ( dist_FL + dist_FR + dist_RL + dist_RR) / 4.0;
-      dY_left    = ( dist_FL - dist_FR - dist_RL + dist_RR) / 4.0;
+      dY_left    = -( dist_FL - dist_FR - dist_RL + dist_RR) / 4.0;
     }
 
     odom_x += dX_forward * cos(odom_theta) - dY_left * sin(odom_theta);
@@ -1824,75 +1831,83 @@ void updateChassisMacros() {
    ========================================================= */
 void positionController() {
   if (eStopActive) {
-    Vx = 0;
-    Vy = 0; Wz = 0;
+    Vx = 0; Vy = 0; Wz = 0;
     current_Vx = 0; current_Vy = 0; current_Wz = 0;
     currentState = ESTOP;
     return;
   }
 
-  float errX = target_x - odom_x;
-  float errY = target_y - odom_y;
+  float errX     = target_x - odom_x;
+  float errY     = target_y - odom_y;
   float errTheta = target_theta - odom_theta;
-  while (errTheta > PI) errTheta -= 2.0 * PI;
+  while (errTheta >  PI) errTheta -= 2.0 * PI;
   while (errTheta < -PI) errTheta += 2.0 * PI;
+
+  // Rotate world-frame errors into robot body frame
+  float err_local_fwd    =  errX * cos(odom_theta) + errY * sin(odom_theta);
+  float err_local_strafe = -errX * sin(odom_theta) + errY * cos(odom_theta);
 
   float Kp_forward = 140.0;
   float Kp_strafe  = 170.0;
   float Kp_ang     = 180.0;
-  
-  float target_Vx = errX * Kp_forward;
-  float target_Vy = errY  * Kp_strafe;   
+
+  // Vx = forward, Vy = strafe — matches mecanumControl convention
+  float target_Vx = err_local_fwd    * Kp_forward;
+  float target_Vy = err_local_strafe * Kp_strafe;
   float target_Wz = errTheta * Kp_ang;
 
   float distanceErr = sqrt((errX * errX) + (errY * errY));
 
   float DECEL_FACTOR = 350.0;
-  float dist_speed_limit = sqrt(2.0 * DECEL_FACTOR * distanceErr);
-  float dynamic_speed_limit = min(SPEED_LIMIT, max(15.0f, dist_speed_limit)); 
+  float dist_speed_limit    = sqrt(2.0 * DECEL_FACTOR * distanceErr);
+  float dynamic_speed_limit = min(SPEED_LIMIT, max(15.0f, dist_speed_limit));
 
-  float target_mag = sqrt(target_Vx*target_Vx + target_Vy*target_Vy);
+  float target_mag = sqrt(target_Vx * target_Vx + target_Vy * target_Vy);
   if (target_mag > dynamic_speed_limit) {
     target_Vx = (target_Vx / target_mag) * dynamic_speed_limit;
     target_Vy = (target_Vy / target_mag) * dynamic_speed_limit;
   }
   target_Wz = constrain(target_Wz, -dynamic_speed_limit, dynamic_speed_limit);
-  if (distanceErr < 0.01 && abs(errTheta) < (0.9 * (PI / 180.0))) { 
-   currentState = IDLE;
-   target_Vx = 0; target_Vy = 0; target_Wz = 0;
-   settlingStartTime = 0;
-  } 
+
+  if (distanceErr < 0.01 && abs(errTheta) < (0.9 * (PI / 180.0))) {
+    currentState = IDLE;
+    target_Vx = 0; target_Vy = 0; target_Wz = 0;
+    settlingStartTime = 0;
+  }
   else if (distanceErr < 0.015 && abs(errTheta) < (1.5 * (PI / 180.0))) {
-   currentState = STABILIZING;
-   if (settlingStartTime == 0) settlingStartTime = millis();
-   else if (millis() - settlingStartTime > 600) { 
+    currentState = STABILIZING;
+    if (settlingStartTime == 0) settlingStartTime = millis();
+    else if (millis() - settlingStartTime > 600) {
       startRelativeMove(0, 0, 0);
       target_Vx = 0; target_Vy = 0; target_Wz = 0;
       currentState = IDLE;
-   }
+    }
   }
   else {
-     settlingStartTime = 0;
+    settlingStartTime = 0;
     if (abs(errTheta) > (2.0 * (PI / 180.0)) &&
-      abs(target_Wz) > abs(target_Vx) && 
-      abs(target_Wz) > abs(target_Vy)) currentState = TURNING;
+        abs(target_Wz) > abs(target_Vx) &&
+        abs(target_Wz) > abs(target_Vy)) {
+      currentState = TURNING;
+    }
+    // Vy is now strafe, so STRAFE when Vy dominates
     else if (abs(target_Vy) > abs(target_Vx)) currentState = STRAFE;
     else currentState = FORWARD_BACK;
   }
 
   float ACCEL_STEP = 4.0;
   auto rampSpeed = [](float current, float target, float step) {
-      if (current < target) return min(current + step, target);
-      if (current > target) return max(current - step, target);
-      return target;
+    if (current < target) return min(current + step, target);
+    if (current > target) return max(current - step, target);
+    return target;
   };
 
   current_Vx = rampSpeed(current_Vx, target_Vx, ACCEL_STEP);
   current_Vy = rampSpeed(current_Vy, target_Vy, ACCEL_STEP);
   current_Wz = rampSpeed(current_Wz, target_Wz, ACCEL_STEP);
 
-  Vx = current_Vx; 
-  Vy = current_Vy; 
+  Vx = current_Vx;
+  Vy = current_Vy;
   Wz = current_Wz;
 }
 
@@ -1900,17 +1915,20 @@ void positionController() {
    ================= KINEMATICS & MOTOR PID ================
    ========================================================= */
 void mecanumControl() {
-  float vx = Vx / 100.0;
-  float vy = Vy / 100.0;
+  float vx = Vx / 100.0;  // forward
+  float vy = Vy / 100.0;  // strafe
   float wz = Wz / 100.0;
   float A = L + W;
-  w1 = (vy + vx - A*wz); 
-  w2 = (vy - vx + A*wz);
-  w3 = (vy + vx + A*wz);  
-  w4 = (vy - vx - A*wz);
+
+  // vx=forward → same sign on all four wheels
+  // vy=strafe  → FL+RR same sign, FR+RL opposite
+  w1 = (vx + vy - A*wz);  // FL
+  w2 = (vx - vy + A*wz);  // FR
+  w3 = (vx + vy + A*wz);  // RR
+  w4 = (vx - vy - A*wz);  // RL
+
   float maxVal = max(max(abs(w1), abs(w2)), max(abs(w3), abs(w4)));
-  if (maxVal > 1.0) { w1 /= maxVal; w2 /= maxVal;
-  w3 /= maxVal; w4 /= maxVal; }
+  if (maxVal > 1.0) { w1 /= maxVal; w2 /= maxVal; w3 /= maxVal; w4 /= maxVal; }
   w1 *= MAX_RPM; w2 *= MAX_RPM; w3 *= MAX_RPM; w4 *= MAX_RPM;
 }
 
