@@ -6,23 +6,27 @@
 // Hardware Configuration
 // ==============================================================================
 // PCA9685 I2C Address (Default is 0x40)
-Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver(0x40);
+Adafruit_PWMServoDriver pca40 = Adafruit_PWMServoDriver(0x40);
 
-const int MAX_PWM = 2000; // User defined limit
+const int LIFT_MAX_PWM = 2000; 
+
+// Motor Pins
+#define M8A 5  // Front Lift A
+#define M8B 8  // Front Lift B
+#define M9A 4  // Back Lift A
+#define M9B 9  // Back Lift B
 
 // Encoders (Teensy Pins)
-Encoder encFront(27, 26); // 3 2
-Encoder encBack(3, 2);    // 27 26
+Encoder encFront(3, 2); 
+Encoder encBack(27, 26);    
 
 // Teensy Pins for Pneumatics
 const int FRONT_PNEUMATIC_PIN = 23;
 const int BACK_PNEUMATIC_PIN = 22;
 
-// Sequence Mode Limits & Timings
-const long LIFT_TARGET_COUNT = 2400;    // Target encoder count for lifting
-const long RETRACT_TARGET_COUNT = 0;    // Target encoder count for retracting
-const unsigned long PNEUMATIC_DELAY = 250; // ms to wait for pneumatic to safely extend/retract
-const unsigned long TIME_SEQUENCE_DURATION = 1300; // ms to run motors in time-based sequence
+// Sequence Timings
+const unsigned long PNEUMATIC_DELAY = 250; 
+const unsigned long TIME_SEQUENCE_DURATION = 1300; 
 
 // ==============================================================================
 // System State Management
@@ -30,7 +34,7 @@ const unsigned long TIME_SEQUENCE_DURATION = 1300; // ms to run motors in time-b
 enum SystemState {
   STATE_IDLE,
   STATE_MANUAL,
-  STATE_MANUAL_POS, // Replaced PID state with raw POS state
+  STATE_MANUAL_POS, 
   
   // Encoder Sequence States
   STATE_SEQ_LIFT_MOVING,
@@ -54,14 +58,17 @@ struct LiftMechanism {
   uint8_t pneumaticPin;
   Encoder* encoder;
   
-  // Holding Power Variable
+  // Instance-specific properties for handling weight variance
+  int liftMaxPWM;
   int gravityBasePWM;
+  long liftTarget;
+  long retractTarget;
 
   SystemState state = STATE_IDLE;
   unsigned long timerStart = 0;
   unsigned long sequenceTimer = 0;
   long targetPosition = 0;
-  int activeHoldingPWM = 0; // Dynamically changes based on direction
+  int activeHoldingPWM = 0; 
 
   void init() {
     pinMode(pneumaticPin, OUTPUT);
@@ -69,16 +76,16 @@ struct LiftMechanism {
   }
 
   void setMotorSpeed(int speed) {
-    speed = constrain(speed, -MAX_PWM, MAX_PWM);
+    speed = constrain(speed, -liftMaxPWM, liftMaxPWM);
     if (speed > 0) {
-      pwm.setPWM(pwmPinA, 0, speed);
-      pwm.setPWM(pwmPinB, 0, 0);
+      pca40.setPWM(pwmPinA, 0, speed);
+      pca40.setPWM(pwmPinB, 0, 0);
     } else if (speed < 0) {
-      pwm.setPWM(pwmPinA, 0, 0);
-      pwm.setPWM(pwmPinB, 0, abs(speed));
+      pca40.setPWM(pwmPinA, 0, 0);
+      pca40.setPWM(pwmPinB, 0, abs(speed));
     } else {
-      pwm.setPWM(pwmPinA, 0, 0);
-      pwm.setPWM(pwmPinB, 0, 0);
+      pca40.setPWM(pwmPinA, 0, 0);
+      pca40.setPWM(pwmPinB, 0, 0);
     }
   }
 
@@ -86,18 +93,38 @@ struct LiftMechanism {
     digitalWrite(pneumaticPin, active ? HIGH : LOW);
   }
 
+  // --- UNIFIED POSITION LOGIC ---
+  void prepareTarget(long target) {
+    targetPosition = target;
+    if (target >= encoder->read()) {
+      activeHoldingPWM = gravityBasePWM;  
+    } else {
+      activeHoldingPWM = -gravityBasePWM; 
+    }
+  }
+
+  bool runPositionController() {
+    long error = targetPosition - encoder->read();
+    int tolerance = 20; 
+
+    if (error > tolerance) {
+      setMotorSpeed(liftMaxPWM); 
+      return false;
+    } 
+    else if (error < -tolerance) {
+      setMotorSpeed(-liftMaxPWM); 
+      return false;
+    } 
+    else {
+      setMotorSpeed(activeHoldingPWM); 
+      return true; 
+    }
+  }
+
   // --- MANUAL TARGET CONTROL ---
   void setTargetPosition(long target) {
     timerStart = millis();
-    targetPosition = target;
-    
-    // Determine holding direction based on whether we are moving UP or DOWN
-    if (target >= encoder->read()) {
-      activeHoldingPWM = gravityBasePWM;  // Going UP, hold positive
-    } else {
-      activeHoldingPWM = -gravityBasePWM; // Going DOWN (Retract), hold negative
-    }
-    
+    prepareTarget(target); 
     state = STATE_MANUAL_POS;
     Serial.print(name); 
     Serial.print(" moving to RAW POS target: "); 
@@ -126,10 +153,10 @@ struct LiftMechanism {
   // --- ENCODER SEQUENCE MODES ---
   void triggerLiftSequence() {
     encoder->write(0);
-    targetPosition = LIFT_TARGET_COUNT;
+    prepareTarget(liftTarget); // Uses instance-specific target
     state = STATE_SEQ_LIFT_MOVING;
     setPneumatic(false);
-    Serial.print(name); Serial.println(" Starting Encoder Lift Sequence...");
+    Serial.print(name); Serial.print(" Starting Encoder Lift Sequence to "); Serial.println(liftTarget);
   }
 
   void triggerRetractSequence() {
@@ -144,7 +171,7 @@ struct LiftMechanism {
     sequenceTimer = millis();
     state = STATE_SEQ_TIME_LIFT_MOVING;
     setPneumatic(false);
-    Serial.print(name); Serial.println(" Starting Time-Based Lift Sequence (1500ms)...");
+    Serial.print(name); Serial.println(" Starting Time-Based Lift Sequence (1300ms)...");
   }
 
   void triggerTimeRetractSequence() {
@@ -154,34 +181,19 @@ struct LiftMechanism {
     Serial.print(name); Serial.println(" Starting Time-Based Retract Sequence. Waiting for pneumatic...");
   }
 
-  // State Machine update (Call in loop)
   void update() {
     switch (state) {
       case STATE_IDLE:
       case STATE_MANUAL:
         break;
 
-      // ================= RAW TARGET TRACKING (POS COMMAND) =================
-      case STATE_MANUAL_POS: {
-        long error = targetPosition - encoder->read();
-        int tolerance = 20; // 20 ticks tolerance to prevent violent jittering
-
-        if (error > tolerance) {
-          setMotorSpeed(MAX_PWM); // Below target, FULL POWER UP
-        } 
-        else if (error < -tolerance) {
-          setMotorSpeed(-MAX_PWM); // Above target, FULL POWER DOWN
-        } 
-        else {
-          setMotorSpeed(activeHoldingPWM); // Target reached, APPLY HOLDING POWER
-        }
+      case STATE_MANUAL_POS: 
+        runPositionController(); 
         break;
-      }
 
       // ================= LIFTING (ENCODER) =================
       case STATE_SEQ_LIFT_MOVING:
-        setMotorSpeed(MAX_PWM); 
-        if (abs(encoder->read()) >= LIFT_TARGET_COUNT) {
+        if (runPositionController()) { 
           setPneumatic(true); 
           sequenceTimer = millis();
           state = STATE_SEQ_LIFT_HOLDING;
@@ -190,7 +202,7 @@ struct LiftMechanism {
         break;
 
       case STATE_SEQ_LIFT_HOLDING:
-        setMotorSpeed(gravityBasePWM); // RAW POSITIVE HOLDING
+        setMotorSpeed(activeHoldingPWM); 
         if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
           setMotorSpeed(0); 
           state = STATE_IDLE;
@@ -200,16 +212,15 @@ struct LiftMechanism {
 
       // ================= RETRACTING (ENCODER) =================
       case STATE_SEQ_RETRACT_WAIT_PNEUMATIC:
-        if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
-          targetPosition = RETRACT_TARGET_COUNT;
+        if ((millis() - sequenceTimer >= PNEUMATIC_DELAY) && runPositionController()) {
+          prepareTarget(retractTarget); // Uses instance-specific target
           state = STATE_SEQ_RETRACT_MOVING;
-          Serial.print(name); Serial.println(" Pneumatic retracted. Lowering to encoder target...");
+          Serial.print(name); Serial.print(" Pneumatic retracted. Lowering to target "); Serial.println(retractTarget);
         }
         break;
 
       case STATE_SEQ_RETRACT_MOVING:
-        setMotorSpeed(-MAX_PWM); 
-        if (abs(encoder->read()) <= RETRACT_TARGET_COUNT) {
+        if (runPositionController()) {
           sequenceTimer = millis();
           state = STATE_SEQ_RETRACT_HOLDING;
           Serial.print(name); Serial.println(" Retract target reached. Holding briefly.");
@@ -217,7 +228,7 @@ struct LiftMechanism {
         break;
 
       case STATE_SEQ_RETRACT_HOLDING:
-        setMotorSpeed(-gravityBasePWM); // RAW NEGATIVE HOLDING FOR RETRACT
+        setMotorSpeed(activeHoldingPWM); 
         if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
           setMotorSpeed(0);
           state = STATE_IDLE;
@@ -227,7 +238,7 @@ struct LiftMechanism {
 
       // ================= LIFTING (TIME) =================
       case STATE_SEQ_TIME_LIFT_MOVING:
-        setMotorSpeed(MAX_PWM); 
+        setMotorSpeed(liftMaxPWM); 
         if (millis() - sequenceTimer >= TIME_SEQUENCE_DURATION) {
           setPneumatic(true); 
           sequenceTimer = millis();
@@ -237,7 +248,7 @@ struct LiftMechanism {
         break;
 
       case STATE_SEQ_TIME_LIFT_HOLDING:
-        setMotorSpeed(gravityBasePWM); // RAW POSITIVE HOLDING
+        setMotorSpeed(gravityBasePWM); 
         if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
           setMotorSpeed(0); 
           state = STATE_IDLE;
@@ -250,12 +261,12 @@ struct LiftMechanism {
         if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
           sequenceTimer = millis();
           state = STATE_SEQ_TIME_RETRACT_MOVING;
-          Serial.print(name); Serial.println(" Pneumatic retracted. Lowering for 1300ms...");
+          Serial.println(" Pneumatic retracted. Lowering for 1300ms...");
         }
         break;
 
       case STATE_SEQ_TIME_RETRACT_MOVING:
-        setMotorSpeed(-MAX_PWM); 
+        setMotorSpeed(-liftMaxPWM); 
         if (millis() - sequenceTimer >= TIME_SEQUENCE_DURATION) {
           sequenceTimer = millis();
           state = STATE_SEQ_TIME_RETRACT_HOLDING; 
@@ -264,7 +275,7 @@ struct LiftMechanism {
         break;
 
       case STATE_SEQ_TIME_RETRACT_HOLDING:
-        setMotorSpeed(-gravityBasePWM); // RAW NEGATIVE HOLDING FOR RETRACT
+        setMotorSpeed(-gravityBasePWM); 
         if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
           setMotorSpeed(0);
           state = STATE_IDLE;
@@ -276,16 +287,23 @@ struct LiftMechanism {
 };
 
 // ==============================================================================
-// Instantiate Mechanisms (PID Constants Removed)
+// Instantiate Mechanisms with Specific Targets & Weights
 // ==============================================================================
+// Structure initialization matches: { Name, PinA, PinB, PneumaticPin, EncoderObj, HoldPWM, LiftTarget, RetractTarget }
 LiftMechanism frontLift = {
-  "FRONT", 5, 8, FRONT_PNEUMATIC_PIN, &encFront, 
-  350  // Holding PWM (Will be applied as +350 up, -350 down)
+  "FRONT", M8A, M8B, FRONT_PNEUMATIC_PIN, &encFront,
+  2400, // Lift max pwm 
+  600,  // Increased Hold PWM to counter weight/slip
+  2380, // Specific Front target count
+  0     // Front retract target
 };
 
 LiftMechanism backLift  = {
-  "BACK",  6, 7, BACK_PNEUMATIC_PIN,  &encBack,  
-  250  // Holding PWM (Will be applied as +250 up, -250 down)
+  "BACK",  M9A, M9B, BACK_PNEUMATIC_PIN,  &encBack,  
+  2000, // Lift max pwm
+  250,  // Hold PWM
+  2380, // Specific Back target count
+  0     // Back retract target
 };
 
 // ==============================================================================
@@ -293,13 +311,13 @@ LiftMechanism backLift  = {
 // ==============================================================================
 void setup() {
   Serial.begin(115200);
-  while (!Serial && millis() < 3000); // Wait for Serial Monitor
+  while (!Serial && millis() < 3000); 
 
   Serial.println("System Initializing...");
 
-  pwm.begin();
-  pwm.setOscillatorFrequency(27000000);
-  pwm.setPWMFreq(1600); // 1.6 kHz is usually good for DC Motors
+  pca40.begin();
+  pca40.setOscillatorFrequency(27000000);
+  pca40.setPWMFreq(1600); 
 
   frontLift.init();
   backLift.init();
@@ -310,7 +328,6 @@ void setup() {
 }
 
 void loop() {
-  // 1. Process Serial Commands
   if (Serial.available() > 0) {
     String input = Serial.readStringUntil('\n');
     input.trim();
@@ -320,14 +337,13 @@ void loop() {
       int frontCmd = input.substring(2, 3).toInt();
       int backCmd = input.substring(4, 5).toInt();
       
-      if (frontCmd == 1) frontLift.startManual(MAX_PWM);
+      if (frontCmd == 1) frontLift.startManual(2400);
       else if (frontCmd == 0) frontLift.stopManual();
       
-      if (backCmd == 1) backLift.startManual(MAX_PWM);
+      if (backCmd == 1) backLift.startManual(LIFT_MAX_PWM);
       else if (backCmd == 0) backLift.stopManual();
     } 
     
-    // --- COMMAND UNTUK MENCARI GRAVITY BASE PWM ---
     else if (input.startsWith("PWM ")) {
       int frontPWM = 0, backPWM = 0;
       if (sscanf(input.c_str(), "PWM %d %d", &frontPWM, &backPWM) == 2) {
@@ -344,7 +360,6 @@ void loop() {
       }
     }
     
-    // --- RAW TARGET POSITION COMMAND ---
     else if (input.startsWith("POS ")) {
       long frontTarget = 0, backTarget = 0;
       if (sscanf(input.c_str(), "POS %ld %ld", &frontTarget, &backTarget) == 2) {
@@ -364,19 +379,16 @@ void loop() {
       Serial.println("Pneumatics updated.");
     }
     
-    // --- INDIVIDUAL ENCODER COMMANDS ---
     else if (input == "FRONT SEQ LIFT") frontLift.triggerLiftSequence();
     else if (input == "BACK SEQ LIFT") backLift.triggerLiftSequence();
     else if (input == "FRONT SEQ RETRACT") frontLift.triggerRetractSequence();
     else if (input == "BACK SEQ RETRACT") backLift.triggerRetractSequence();
     
-    // --- INDIVIDUAL TIME COMMANDS ---
     else if (input == "FRONT SEQ TIME LIFT") frontLift.triggerTimeLiftSequence();
     else if (input == "BACK SEQ TIME LIFT") backLift.triggerTimeLiftSequence();
     else if (input == "FRONT SEQ TIME RETRACT") frontLift.triggerTimeRetractSequence();
     else if (input == "BACK SEQ TIME RETRACT") backLift.triggerTimeRetractSequence();
 
-    // --- COMBINED ENCODER COMMANDS ---
     else if (input == "SEQ LIFT") {
       frontLift.triggerLiftSequence();
       backLift.triggerLiftSequence();
@@ -386,7 +398,6 @@ void loop() {
       backLift.triggerRetractSequence();
     }
 
-    // --- COMBINED TIME COMMANDS ---
     else if (input == "SEQ TIME LIFT") {
       frontLift.triggerTimeLiftSequence();
       backLift.triggerTimeLiftSequence();
@@ -397,7 +408,6 @@ void loop() {
     }
   }
 
-  // 2. Continually Update State Machines
   frontLift.update();
   backLift.update();
 }
