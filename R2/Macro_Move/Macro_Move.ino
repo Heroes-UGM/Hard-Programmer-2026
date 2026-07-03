@@ -40,8 +40,8 @@ Encoder encM2(8, 9);
 Encoder encM3(6, 7);   
 Encoder encM4(5, 4);   
 
-Encoder encD1(36, 37); // X (Strafe)
-Encoder encD2(28, 29); // Y (Forward)
+Encoder encD1(28, 29); // X (Strafe) 36 37
+Encoder encD2(36, 37); // Y (Forward) 28 29
 
 uint8_t frontPneumatic = 23;
 uint8_t backPneumatic  = 22;
@@ -89,7 +89,7 @@ unsigned long servoTimer = 0;
 CRGB leds[NUM_LEDS];
 unsigned long buzzerEndTime = 0;
 
-// Global variables for Python Serial LED Control overrides
+// Global vazriables for Python Serial LED Control overrides
 int customLedMode = 0;    // 0 = Auto/Chassis state, 1 = Manual override from Python
 uint8_t customR = 0;
 uint8_t customG = 0;
@@ -113,8 +113,8 @@ float DeadR  = 0.03;
 const float MOTOR_SCALE = (2.0 * PI * MotorR) / MTICKS_PER_REV;
 const float DEAD_SCALE  = (2.0 * PI * DeadR) / (DTICKS_PER_REV * 4.0);
 
-const float DW_OFFSET_X = 0.07;
-const float DW_OFFSET_Y = 0.03; 
+const float DW_OFFSET_X = -0.07;
+const float DW_OFFSET_Y = -0.03; 
 
 const float MAX_RPM = 425.0;
 const int MAX_PWM = 3482;
@@ -153,6 +153,18 @@ float Kp3 = 1.15, Ki3 = 0.23, Kd3 = 0.1;
 // PID Constants for M4 (Rear Left)
 float Kp4 = 1.15, Ki4 = 0.23, Kd4 = 0.1;
 //1.8/0.02/0.1
+
+// ── World-frame odom (NEW) ──────────────────────────────
+float odom_x     = 0.0;
+float odom_y     = 0.0;
+float odom_theta = 0.0;   // set directly from IMU each tick
+
+// ── IMU boot-angle zeroing (NEW) ───────────────────────
+float imu_offset_rad          = 0.0;
+bool  is_imu_offset_initialized = false;
+
+// ── Skew correction for strafe dead wheel (NEW) ────────
+const float STRAFE_SKEW_FACTOR = 0.0f;  // tune on hardware
 
 uint8_t imuBuffer[11];
 uint8_t imuIndex = 0;
@@ -330,8 +342,8 @@ void startRelativeMove(float fwd_delta, float strf_delta, float turn_delta) {
   target_turn    = acc_theta   + turn_delta;
   settlingStartTime = 0;
   
-  if      (abs(turn)  > 0.05)       currentState = TURNING;
-  else if (abs(strf)  > abs(fwd))   currentState = STRAFE;
+  if      (abs(turn_delta)  > 0.05)       currentState = TURNING;
+  else if (abs(strf_delta)  > abs(fwd_delta))   currentState = STRAFE;
   else                               currentState = FORWARD_BACK;
 }
 
@@ -435,18 +447,30 @@ void processIMU() {
   while (Serial6.available()) {
     uint8_t b = Serial6.read();
     if (imuIndex == 0) {
-      if (b == 0x55) { imuBuffer[0] = b;
-      imuIndex = 1; }
+      if (b == 0x55) { imuBuffer[0] = b; imuIndex = 1; }
     } else {
       imuBuffer[imuIndex++] = b;
       if (imuIndex == 11) {
-        imuIndex = 0; 
+        imuIndex = 0;
         uint8_t sum = 0;
         for (int i = 0; i < 10; i++) sum += imuBuffer[i];
+
         if (sum == imuBuffer[10] && imuBuffer[1] == 0x53) {
           short yaw_raw = (short)((imuBuffer[7] << 8) | imuBuffer[6]);
-          imu_yaw_deg = (yaw_raw / 32768.0f) * 180.0f;
-          imu_yaw_rad = imu_yaw_deg * (PI / 180.0f);
+          imu_yaw_deg   = (yaw_raw / 32768.0f) * 180.0f;
+          float raw_yaw = imu_yaw_deg * (PI / 180.0f);
+
+          // ── NEW: capture boot angle once, subtract forever ──
+          if (!is_imu_offset_initialized) {
+            imu_offset_rad          = raw_yaw;
+            is_imu_offset_initialized = true;
+          }
+
+          float relative_yaw = raw_yaw - imu_offset_rad;
+          while (relative_yaw >  PI) relative_yaw -= 2.0f * PI;
+          while (relative_yaw < -PI) relative_yaw += 2.0f * PI;
+
+          imu_yaw_rad = relative_yaw;   // now 0.0 at boot regardless of robot orientation
         }
       }
     }
@@ -455,59 +479,73 @@ void processIMU() {
 
 void readEncodersAndFuse() {
   unsigned long currentTime = millis();
-  unsigned long deltaTime = currentTime - lastEncoderTime;
+  unsigned long deltaTime   = currentTime - lastEncoderTime;
 
   if (deltaTime >= INTERVAL) {
-    long posM1 = encM1.read();
-    long posM2 = encM2.read();
+
+    long posM1 = encM1.read(); long posM2 = encM2.read();
     long posM3 = encM3.read(); long posM4 = encM4.read();
     long d1 = encD1.read();    long d2 = encD2.read();
+
     long dm1 = posM1 - lastPosM1; long dm2 = posM2 - lastPosM2;
-    long dm3 = posM3 - lastPosM3;
-    long dm4 = posM4 - lastPosM4;
+    long dm3 = posM3 - lastPosM3; long dm4 = posM4 - lastPosM4;
     long dd1 = d1 - lastD1;       long dd2 = d2 - lastD2;
+
     lastPosM1 = posM1; lastPosM2 = posM2;
     lastPosM3 = posM3; lastPosM4 = posM4;
     lastD1 = d1; lastD2 = d2;
+
     rpmM1 = ((float)dm1 / MTICKS_PER_REV) * (60000.0 / deltaTime);
     rpmM2 = ((float)dm2 / MTICKS_PER_REV) * (60000.0 / deltaTime);
     rpmM3 = ((float)dm3 / MTICKS_PER_REV) * (60000.0 / deltaTime);
     rpmM4 = ((float)dm4 / MTICKS_PER_REV) * (60000.0 / deltaTime);
+
+    // ── HEADING ─────────────────────────────────────────────────────────
     float dTheta = imu_yaw_rad - prev_imu_yaw_rad;
-    while (dTheta >  PI) dTheta -= 2.0 * PI;
-    while (dTheta < -PI) dTheta += 2.0 * PI;
+    while (dTheta >  PI) dTheta -= 2.0f * PI;
+    while (dTheta < -PI) dTheta += 2.0f * PI;
     prev_imu_yaw_rad = imu_yaw_rad;
 
-    float dX_forward = 0.0;
-    float dY_lateral = 0.0;
+    acc_theta   += dTheta;            // relative system (unchanged)
+    odom_theta   = imu_yaw_rad;       // world odom: set directly, never drifts
+
+    // ── DISPLACEMENT ─────────────────────────────────────────────────────
+    float dX_forward = 0.0f;
+    float dY_rel     = 0.0f;   // body-frame lateral  → feeds acc_strafe
+    float dY_world   = 0.0f;   // ROS convention (+Y = left) → feeds odom_y
+
     bool pneumaticsDeployed = digitalRead(frontPneumatic) || digitalRead(backPneumatic);
 
     if (USE_DEADWHEELS && !pneumaticsDeployed) {
-    float rawStrafe  = dd1 * DEAD_SCALE;
-    float rawForward = dd2 * DEAD_SCALE;
+      float rawStrafe  = dd1 * DEAD_SCALE;
+      float rawForward = dd2 * DEAD_SCALE;
 
-    // ADD: remove forward-motion cross-talk on strafe wheel
-    const float STRAFE_SKEW_FACTOR = 0.1f; // tune on hardware
-    rawStrafe -= (rawForward * STRAFE_SKEW_FACTOR);
+      rawStrafe -= (rawForward * STRAFE_SKEW_FACTOR);   // cross-talk removal
 
-    dX_forward = rawForward - (dTheta * DW_OFFSET_Y);
-    dY_lateral = rawStrafe  - (dTheta * DW_OFFSET_X);
-    } 
+      dX_forward = rawForward - (dTheta * DW_OFFSET_Y);
+      dY_rel     = rawStrafe  - (dTheta * DW_OFFSET_X);
+      dY_world   = -dY_rel;    // negate: D1 reads + when going right, ROS +Y is left
+    }
     else {
-      float dist_FL = dm1 * MOTOR_SCALE;
-      float dist_FR = dm2 * MOTOR_SCALE;
+      float dist_FL = dm1 * MOTOR_SCALE; float dist_FR = dm2 * MOTOR_SCALE;
       float dist_RR = dm3 * MOTOR_SCALE; float dist_RL = dm4 * MOTOR_SCALE;
-      dX_forward = ( dist_FL + dist_FR + dist_RL + dist_RR) / 4.0;
-      dY_lateral = ( dist_FL - dist_FR - dist_RL + dist_RR) / 4.0;
+
+      dX_forward = ( dist_FL + dist_FR + dist_RL + dist_RR) / 4.0f;
+      dY_rel     = ( dist_FL - dist_FR - dist_RL + dist_RR) / 4.0f;
+      dY_world   = -dY_rel;
     }
 
+    // ── RELATIVE ACCUMULATORS (positionController unchanged) ─────────────
     acc_forward += dX_forward;
-    acc_strafe  += dY_lateral;
-    acc_theta   += dTheta;
+    acc_strafe  += dY_rel;
+
+    // ── WORLD-FRAME INTEGRATION (NEW) ────────────────────────────────────
+    odom_x += dX_forward * cos(odom_theta) - dY_world * sin(odom_theta);
+    odom_y += dX_forward * sin(odom_theta) + dY_world * cos(odom_theta);
+
     lastEncoderTime = currentTime;
   }
 }
-
 /* =========================================================
    ============== RELATIVE TRAPEZOIDAL PID =================
    ========================================================= */
@@ -751,68 +789,6 @@ void updateMacroM() {
   }
 }
 
-/* =========================================================
-   ================= MACRO TEMPLATE N ======================
-   ========================================================= */
-void updateMacroN() {
-  if (!runningMacroN) return;
-  switch (macroStepN) {
-    case 1: 
-      Serial.println("[MACRO-N-1] Extending BOTH pneumatics (HIGH)...");
-      frontLift.triggerLiftSequence();
-      backLift.triggerLiftSequence();
-      USE_DEADWHEELS = false; 
-      macroTimerN = millis();
-      macroStepN = 2;
-      break;
-    case 2:
-      if (millis() - macroTimerN >= 1600) {
-        Serial.println("[MACRO-N-2] Pneu Extend complete. Moving Forward 45cm...");
-        startRelativeMove(0.45, 0.0, 0.0);
-        macroStepN = 3;
-      }
-      break;
-    case 3:
-      if (currentState == IDLE) {
-        Serial.println("[MACRO-N-3] Arrived. Retracting FRONT pneumatic (LOW)...");
-        frontLift.triggerRetractSequence();
-        macroTimerN = millis(); 
-        macroStepN = 4;
-      }
-      break;
-    case 4:
-      if (millis() - macroTimerN >= 5000) {
-        Serial.println("[MACRO-N-4] Front Pneu Retract complete. Moving Forward 47cm...");
-        startRelativeMove(0.44, 0.0, 0.0);
-        macroStepN = 5;
-      }
-      break;
-    case 5:
-      if (currentState == IDLE) {
-        Serial.println("[MACRO-N-5] Arrived. Retracting BACK pneumatic (LOW)...");
-        backLift.triggerRetractSequence();
-        macroTimerN = millis(); 
-        macroStepN = 6;
-      }
-      break;
-    case 6:
-      if (millis() - macroTimerN >= 5000) {
-        Serial.println("[MACRO-N-6] Back Pneu Retract complete. Moving Forward 17cm...");
-        startRelativeMove(0.20, 0.0, 0.0);
-        macroStepN = 7;
-      }
-      break;
-    case 7:
-      if (currentState == IDLE) {
-        Serial.println("[MACRO-N] SEQUENCE COMPLETED SUCCESSFULLY!");
-        triggerBuzzer(300); 
-        runningMacroN = false; 
-        USE_DEADWHEELS = true;   // ADD
-        macroStepN = 0;
-      }
-      break;
-  }
-}
 
 // --- Add this to your global definitions/constants ---
 // Adjust the multiplier if your library counts 1x or 2x instead of 4x quadrature
@@ -1251,6 +1227,8 @@ void updateAsmeServo() {
     }
   }
 }
+
+
 // --- UTILITIES & LEGEND ---
 void printCommandMenu() {
   Serial.println("\n--- ROBOT MASTER INTEGRATED MENU ---");
@@ -1294,6 +1272,7 @@ struct LiftMechanism {
   
   // Instance-specific properties for handling weight variance
   int liftMaxPWM;
+  int retractMaxPWM;
   int gravityBasePWM;
   long liftTarget;
   long retractTarget;
@@ -1346,7 +1325,7 @@ struct LiftMechanism {
       return false;
     } 
     else if (error < -tolerance) {
-      setMotorSpeed(-liftMaxPWM); 
+      setMotorSpeed(-retractMaxPWM); 
       return false;
     } 
     else {
@@ -1527,19 +1506,84 @@ struct LiftMechanism {
 LiftMechanism frontLift = {
   "FRONT", M8A, M8B, FRONT_PNEUMATIC_PIN, &encFront,
   2400, // Lift max pwm 
+  1600, // retract Max pwm
   600,  // Increased Hold PWM to counter weight/slip
-  2380, // Specific Front target count
+  2350, // Specific Front target count
   0     // Front retract target
 };
 
 LiftMechanism backLift  = {
   "BACK",  M9A, M9B, BACK_PNEUMATIC_PIN,  &encBack,  
   2000, // Lift max pwm
+  1800, //retract max pwm
   250,  // Hold PWM
-  2380, // Specific Back target count
+  2350, // Specific Back target count
   0     // Back retract target
 };
 
+
+/* =========================================================
+   ================= MACRO TEMPLATE N ======================
+   ========================================================= */
+void updateMacroN() {
+  if (!runningMacroN) return;
+  switch (macroStepN) {
+    case 1: 
+      Serial.println("[MACRO-N-1] Extending BOTH pneumatics (HIGH)...");
+      frontLift.triggerLiftSequence();
+      backLift.triggerLiftSequence();
+      USE_DEADWHEELS = false; 
+      macroTimerN = millis();
+      macroStepN = 2;
+      break;
+    case 2:
+      if (millis() - macroTimerN >= 1600) {
+        Serial.println("[MACRO-N-2] Pneu Extend complete. Moving Forward 45cm...");
+        startRelativeMove(0.45, 0.0, 0.0);
+        macroStepN = 3;
+      }
+      break;
+    case 3:
+      if (currentState == IDLE) {
+        Serial.println("[MACRO-N-3] Arrived. Retracting FRONT pneumatic (LOW)...");
+        frontLift.triggerRetractSequence();
+        macroTimerN = millis(); 
+        macroStepN = 4;
+      }
+      break;
+    case 4:
+      if (millis() - macroTimerN >= 5000) {
+        Serial.println("[MACRO-N-4] Front Pneu Retract complete. Moving Forward 47cm...");
+        startRelativeMove(0.44, 0.0, 0.0);
+        macroStepN = 5;
+      }
+      break;
+    case 5:
+      if (currentState == IDLE) {
+        Serial.println("[MACRO-N-5] Arrived. Retracting BACK pneumatic (LOW)...");
+        backLift.triggerRetractSequence();
+        macroTimerN = millis(); 
+        macroStepN = 6;
+      }
+      break;
+    case 6:
+      if (millis() - macroTimerN >= 5000) {
+        Serial.println("[MACRO-N-6] Back Pneu Retract complete. Moving Forward 17cm...");
+        startRelativeMove(0.20, 0.0, 0.0);
+        macroStepN = 7;
+      }
+      break;
+    case 7:
+      if (currentState == IDLE) {
+        Serial.println("[MACRO-N] SEQUENCE COMPLETED SUCCESSFULLY!");
+        triggerBuzzer(300); 
+        runningMacroN = false; 
+        USE_DEADWHEELS = true;   // ADD
+        macroStepN = 0;
+      }
+      break;
+  }
+}
 /* =========================================================
    ================= COMMAND PARSER & DEBUG ================
    ========================================================= */
@@ -1768,6 +1812,12 @@ void readInput() {
           target_forward = 0;
           target_strafe = 0;
           target_turn = 0;
+
+          odom_x = 0; odom_y = 0; odom_theta = 0;
+          is_imu_offset_initialized = false;  // re-captures boot angle on next IMU packet
+          imu_yaw_rad       = 0;
+          prev_imu_yaw_rad  = 0;
+
           runningMacroM = false;
           runningMacroN = false;
           frontLift.stopManual();   // ADD
@@ -1780,18 +1830,23 @@ void readInput() {
           m7Running    = false;
           triggerBuzzer(200);
           Serial.println("[CMD] SYSTEM RESET & ODOM ZEROED");
-          break;
+         
     }
   }
 }
-
 void printData() {
   static unsigned long lastPrint = 0;
-  if (millis() - lastPrint >= 200) { 
+  if (millis() - lastPrint >= 200) {
     lastPrint = millis();
-    Serial.printf("ACC -> FWD: %.3f STRF: %.3f T: %.2f | TGT -> FWD: %.3f STRF: %.3f T: %.2f\n", 
-                  acc_forward, acc_strafe, (acc_theta * 180.0/PI), 
-                  target_forward, target_strafe, (target_turn * 180.0/PI));
+
+    // existing relative system
+    Serial.printf("REL -> FWD:%.3f STRF:%.3f T:%.2f | TGT -> FWD:%.3f STRF:%.3f T:%.2f ",
+                  acc_forward, acc_strafe, acc_theta * 180.0f / PI,
+                  target_forward, target_strafe, target_turn * 180.0f / PI);
+
+    // new world-frame odom
+    Serial.printf("ODOM -> X:%.3f Y:%.3f Yaw:%.2f deg\n",
+                  odom_x, odom_y, odom_theta * 180.0f / PI);
   }
 }
 
