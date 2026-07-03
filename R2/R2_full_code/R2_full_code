@@ -19,7 +19,7 @@
    ================= ODOMETRY TOGGLE =======================
    ========================================================= */
 bool USE_DEADWHEELS = true; 
-const float STRAFE_SKEW_FACTOR = 0.1; // Tune this if forward movement causes false strafing
+const float STRAFE_SKEW_FACTOR = 0.0; // Tune this if forward movement causes false strafing
 
 /* =========================================================
    ================= HARDWARE CONFIG =======================
@@ -46,8 +46,8 @@ Adafruit_PWMServoDriver pca60 = Adafruit_PWMServoDriver(0x60); // Mechanism PCA 
 // Auxiliary Mechanisms (PCA 0x60 Channels)
 #define M5A 11 
 #define M5B 10
-#define M6A 13
-#define M6B 8
+#define M6A 8
+#define M6B 13
 
 // Hardware Pin Assignments (Direct Teensy Input/Output)
 Encoder encM1(11, 10); 
@@ -55,8 +55,8 @@ Encoder encM2(8, 9);
 Encoder encM3(6, 7);   
 Encoder encM4(5, 4);   
 
-Encoder encD1(36, 37); // X Deadwheel (Strafe)
-Encoder encD2(28, 29); // Y Deadwheel (Forward)
+Encoder encD1(28, 29); // X (Strafe) 36 37
+Encoder encD2(36, 37); // Y (Forward) 28 29
 
 // Encoders (Teensy Pins)
 Encoder encFront(27, 26); // 3 2
@@ -75,7 +75,7 @@ const int backPneumatic  = 22;
 
 #define PIN_GRIP 0
 #define PIN_ARM_SPEAR 1
-#define ASME_SERVO_PIN 2
+#define ASME_SERVO_PIN 4
 
 // Calibration Parameters for ASME-04 Servo
 #define ASME_SERVOMIN  102 
@@ -87,7 +87,7 @@ const int backPneumatic  = 22;
 const int gripOpen  = 155;
 const int gripClose = 55;
 const int armUp     = 0;
-const int armDown   = 90;
+const int armDown   = 85;
 
 // Initialize current tracking angles to match their physical bootup position
 int currentGripAngle = 155; // Matches gripOpen
@@ -206,8 +206,8 @@ float DeadR  = 0.03;
 const float MOTOR_SCALE = (2.0 * PI * MotorR) / MTICKS_PER_REV;
 const float DEAD_SCALE  = (2.0 * PI * DeadR) / (DTICKS_PER_REV * 4.0);
 
-const float DW_OFFSET_X = 0.07; 
-const float DW_OFFSET_Y = 0.03; 
+const float DW_OFFSET_X = -0.07; 
+const float DW_OFFSET_Y = -0.03; 
 float prev_imu_yaw_rad = 0.0;
 
 const float MAX_RPM = 425.0;
@@ -256,6 +256,7 @@ struct LiftMechanism {
   
   // Instance-specific properties for handling weight variance
   int liftMaxPWM;
+  int retractMaxPWM;
   int gravityBasePWM;
   long liftTarget;
   long retractTarget;
@@ -308,7 +309,7 @@ struct LiftMechanism {
       return false;
     } 
     else if (error < -tolerance) {
-      setMotorSpeed(-liftMaxPWM); 
+      setMotorSpeed(-retractMaxPWM); 
       return false;
     } 
     else {
@@ -488,19 +489,22 @@ struct LiftMechanism {
 // Structure initialization matches: { Name, PinA, PinB, PneumaticPin, EncoderObj, HoldPWM, LiftTarget, RetractTarget }
 LiftMechanism frontLift = {
   "FRONT", M8A, M8B, frontPneumatic, &encFront,
-  2450, // Lift max pwm 
+  2400, // Lift max pwm 
+  1600, // retract Max pwm
   600,  // Increased Hold PWM to counter weight/slip
-  2250, // Specific Front target count
+  2350, // Specific Front target count
   0     // Front retract target
 };
 
 LiftMechanism backLift  = {
   "BACK",  M9A, M9B, backPneumatic,  &encBack,  
   2000, // Lift max pwm
+  1800, //retract max pwm
   250,  // Hold PWM
-  2250, // Specific Back target count
+  2350, // Specific Back target count
   0     // Back retract target
 };
+
 /* =========================================================
    ================= GLOBAL STATE ==========================
    ========================================================= */
@@ -1202,62 +1206,75 @@ void updateArmSequenceStateMachine() {
   }
 }
 
-void updateAutoSequence() {
-  if (autoSequenceState == 0 || eStopActive) return;
-
-  unsigned long now = millis();
-  switch (autoSequenceState) {
-    case 1:
-      commandForward(1.0); autoSequenceTimer = now; autoSequenceState = 2;
-      break;
-    case 2:
-      if (now - autoSequenceTimer > 1400 && currentState == IDLE) {
-        frontLift.triggerLiftSequence(); backLift.triggerLiftSequence(); 
-        commandForward(0.2); autoSequenceTimer = now; autoSequenceState = 3;
-      }
-      break;
-    case 3:
-      if (now - autoSequenceTimer > 1400 && currentState == IDLE) {
-        frontLift.triggerRetractSequence();
-        commandForward(0.5); autoSequenceTimer = now; autoSequenceState = 4;
-      }
-      break;
-    case 4:
-      if (now - autoSequenceTimer > 1400 && currentState == IDLE) {
-        backLift.triggerRetractSequence();
-        commandForward(0.4); autoSequenceTimer = now; autoSequenceState = 5;
-      }
-      break;
-    case 5:
-      if (now - autoSequenceTimer > 1400 && currentState == IDLE) { autoSequenceState = 0; }
-      break;
-  }
-}
-
 void updateDownSequence() {
   if (downSequenceState == 0 || eStopActive) return;
 
-  unsigned long now = millis();
   switch (downSequenceState) {
+
+    // ── STEP 1: Approach position ─────────────────────────────────────
     case 1:
-      commandForward(0.4); downSequenceTimer = now; downSequenceState = 2;
+      Serial.println("[DOWN-1] Moving Forward 40cm...");
+      startRelativeMove(0.40, 0.0, 0.0);
+      downSequenceState = 2;
       break;
+
+    // ── STEP 2: Wait arrival → trigger FRONT lift ────────────────────
     case 2:
-      if (now - downSequenceTimer > 1400 && currentState == IDLE) {
-        frontLift.triggerLiftSequence(); commandForward(0.5);
-        downSequenceTimer = now; downSequenceState = 3;
+      if (currentState == IDLE) {
+        Serial.println("[DOWN-2] Arrived. Triggering FRONT Lift Sequence...");
+        frontLift.triggerLiftSequence();
+        USE_DEADWHEELS    = false;
+        downSequenceTimer = millis();
+        downSequenceState = 3;
       }
       break;
+
+    // ── STEP 3: Wait lift → move forward ────────────────────────────
     case 3:
-      if (now - downSequenceTimer > 1400 && currentState == IDLE) {
-        backLift.triggerLiftSequence(); commandForward(0.3);
-        downSequenceTimer = now; downSequenceState = 4;
+      if (millis() - downSequenceTimer >= 1600) {
+        Serial.println("[DOWN-3] Front Lift complete. Moving Forward 50cm...");
+        startRelativeMove(0.50, 0.0, 0.0);
+        downSequenceState = 4;
       }
       break;
+
+    // ── STEP 4: Wait arrival → trigger BACK lift ────────────────────
     case 4:
-      if (now - downSequenceTimer > 1400 && currentState == IDLE) {
-        frontLift.triggerRetractSequence(); backLift.triggerRetractSequence();
-        downSequenceState = 0; 
+      if (currentState == IDLE) {
+        Serial.println("[DOWN-4] Arrived. Triggering BACK Lift Sequence...");
+        backLift.triggerLiftSequence();
+        downSequenceTimer = millis();
+        downSequenceState = 5;
+      }
+      break;
+
+    // ── STEP 5: Wait lift → move forward ────────────────────────────
+    case 5:
+      if (millis() - downSequenceTimer >= 1600) {
+        Serial.println("[DOWN-5] Back Lift complete. Moving Forward 30cm...");
+        startRelativeMove(0.30, 0.0, 0.0);
+        downSequenceState = 6;
+      }
+      break;
+
+    // ── STEP 6: Wait arrival → retract FRONT ────────────────────────
+    case 6:
+      if (currentState == IDLE) {
+        Serial.println("[DOWN-6] Arrived. Retracting FRONT Lift...");
+        frontLift.triggerRetractSequence();
+        backLift.triggerRetractSequence();
+        downSequenceTimer = millis();
+        downSequenceState = 7;
+      }
+      break;
+
+    // ── STEP 7: Wait retract → retract BACK ─────────────────────────
+    case 7:
+      if (millis() - downSequenceTimer >= 1600) {
+        Serial.println("[DOWN] SEQUENCE COMPLETED SUCCESSFULLY!");
+        USE_DEADWHEELS    = true;
+        triggerBuzzer(300);
+        downSequenceState = 0;
       }
       break;
   }
@@ -1321,7 +1338,10 @@ void fsm_callback(const void * msgin) {
     
     // --- AUTONOMOUS DRIVE SEQUENCE ---
     case 40: 
-      if (!eStopActive && autoSequenceState == 0) autoSequenceState = 1; 
+      if (currentState == IDLE && !runningMacroN) {
+        runningMacroN = true;
+        macroStepN = 1;
+      }
       break; 
     case 41: 
       if (!eStopActive && downSequenceState == 0) downSequenceState = 1;
@@ -1915,17 +1935,16 @@ void positionController() {
    ================= KINEMATICS & MOTOR PID ================
    ========================================================= */
 void mecanumControl() {
-  float vx = Vx / 100.0;  // forward
-  float vy = Vy / 100.0;  // strafe
-  float wz = Wz / 100.0;
+  float vx = Vx / 100.0;  // forward (+vx = forward)
+  float vy = Vy / 100.0;  // strafe  (+vy = left)
+  float wz = Wz / 100.0;  // turn    (+wz = CCW)
   float A = L + W;
 
-  // vx=forward → same sign on all four wheels
-  // vy=strafe  → FL+RR same sign, FR+RL opposite
-  w1 = (vx + vy - A*wz);  // FL
-  w2 = (vx - vy + A*wz);  // FR
-  w3 = (vx + vy + A*wz);  // RR
-  w4 = (vx - vy - A*wz);  // RL
+  // Sign inversion on vy forces +vy to push the chassis leftward
+  w1 = (vx - vy - A*wz);  // FL
+  w2 = (vx + vy + A*wz);  // FR
+  w3 = (vx - vy + A*wz);  // RR
+  w4 = (vx + vy - A*wz);  // RL
 
   float maxVal = max(max(abs(w1), abs(w2)), max(abs(w3), abs(w4)));
   if (maxVal > 1.0) { w1 /= maxVal; w2 /= maxVal; w3 /= maxVal; w4 /= maxVal; }
@@ -2152,7 +2171,6 @@ void loop() {
   frontLift.update(); 
   backLift.update();
   
-  updateAutoSequence();
   updateDownSequence();
   
   updateLEDs();               
