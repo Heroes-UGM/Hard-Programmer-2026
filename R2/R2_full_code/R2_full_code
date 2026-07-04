@@ -28,14 +28,14 @@ Adafruit_PWMServoDriver pca40 = Adafruit_PWMServoDriver(0x40); // Wheel Motors P
 Adafruit_PWMServoDriver pca60 = Adafruit_PWMServoDriver(0x60); // Mechanism PCA (Servos & DC Motors)
 
 // Wheel Motors (PCA 0x40 Channels)
-#define M1A 11 // Front Left
-#define M1B 14
-#define M2A 13 // Front Right
-#define M2B 12
+#define M1A 12 // Front Left
+#define M1B 13
+#define M2A 14 // Front Right
+#define M2B 11
 #define M3A 15 // Rear Right
 #define M3B 10
-#define M4A 4  // Rear Left
-#define M4B 9 
+#define M4A 4   // Rear Left
+#define M4B 9  
 
 // Lifting Motors (PCA 0x40 Channels)
 #define M8A 5 // Front Lifting
@@ -50,10 +50,10 @@ Adafruit_PWMServoDriver pca60 = Adafruit_PWMServoDriver(0x60); // Mechanism PCA 
 #define M6B 13
 
 // Hardware Pin Assignments (Direct Teensy Input/Output)
-Encoder encM1(11, 10); 
-Encoder encM2(8, 9);   
-Encoder encM3(6, 7);   
-Encoder encM4(5, 4);   
+Encoder encM1(7 , 6); 
+Encoder encM2(8 , 9);   
+Encoder encM3(4 , 5);   
+Encoder encM4(11,10);   
 
 Encoder encD1(28, 29); // X (Strafe) 36 37
 Encoder encD2(36, 37); // Y (Forward) 28 29
@@ -85,9 +85,9 @@ const int backPneumatic  = 22;
 
 // --- SPEAR MECHANISM CALIBRATION LIMITS ---
 const int gripOpen  = 155;
-const int gripClose = 55;
+const int gripClose = 53;
 const int armUp     = 0;
-const int armDown   = 85;
+const int armDown   = 78;
 
 // Initialize current tracking angles to match their physical bootup position
 int currentGripAngle = 155; // Matches gripOpen
@@ -349,7 +349,6 @@ struct LiftMechanism {
 
   // --- ENCODER SEQUENCE MODES ---
   void triggerLiftSequence() {
-    encoder->write(0);
     prepareTarget(liftTarget); // Uses instance-specific target
     state = STATE_SEQ_LIFT_MOVING;
     setPneumatic(false);
@@ -489,10 +488,10 @@ struct LiftMechanism {
 // Structure initialization matches: { Name, PinA, PinB, PneumaticPin, EncoderObj, HoldPWM, LiftTarget, RetractTarget }
 LiftMechanism frontLift = {
   "FRONT", M8A, M8B, frontPneumatic, &encFront,
-  2400, // Lift max pwm 
+  2350, // Lift max pwm 
   1600, // retract Max pwm
   600,  // Increased Hold PWM to counter weight/slip
-  2350, // Specific Front target count
+  2300, // Specific Front target count
   0     // Front retract target
 };
 
@@ -500,7 +499,7 @@ LiftMechanism backLift  = {
   "BACK",  M9A, M9B, backPneumatic,  &encBack,  
   2000, // Lift max pwm
   1800, //retract max pwm
-  250,  // Hold PWM
+  300,  // Hold PWM
   2350, // Specific Back target count
   0     // Back retract target
 };
@@ -650,6 +649,8 @@ void zeroOdometry() {
   downSequenceState = 0;
   frontLift.stopManual();
   backLift.stopManual();
+  frontLift.prepareTarget(0);
+  backLift.prepareTarget(0);
   activeArmState = ARM_IDLE;
   customLedMode = 0;
   stopMotor(M5A, M5B);
@@ -774,28 +775,34 @@ void updateSpearServos() {
   unsigned long now = millis();
   switch (servoState) {
     case 10:
-      moveServo(PIN_ARM_SPEAR, armDown);
-      servoState = 0; 
+      moveServo(PIN_GRIP, gripOpen);
+      servoState = 11;
+      servoTimer = now;
       break;
+    case 11:
+      if (now - servoTimer > 1000) { 
+      moveServo(PIN_ARM_SPEAR, armDown);
+      servoState = 0;
+      }
     case 20:
       moveServo(PIN_GRIP, gripClose);
       servoTimer = now;
       servoState = 21;
       break;
     case 21:
-      if (now - servoTimer > 800) { 
+      if (now - servoTimer > 1000) { 
         moveServo(PIN_ARM_SPEAR, armUp);
         servoState = 0;
       }
       break;
     case 30:
-      moveServo(PIN_ARM_SPEAR, armDown);
-      servoTimer = now;
-      servoState = 31;
+        moveServo(PIN_GRIP, gripOpen);
+        servoState = 31;
+        servoTimer = now;
       break;
     case 31:
       if (now - servoTimer > 1000) { 
-        moveServo(PIN_GRIP, gripOpen);
+        moveServo(PIN_ARM_SPEAR, armDown);
         servoState = 0;
       }
       break;
@@ -1287,7 +1294,7 @@ void updateDownSequence() {
 void cmd_vel_callback(const void * msgin) {
   const geometry_msgs__msg__Twist * msg = (const geometry_msgs__msg__Twist *)msgin;
   cmd_vx =  msg->linear.x * 100.0;  // +x → forward
-  cmd_vy =  -msg->linear.y * 100.0;  // +y → strafe right
+  cmd_vy =  msg->linear.y * 100.0;  // +y → strafe right
   cmd_wz =  msg->angular.z * 100.0;
   last_cmd_vel_time = millis();
 }
@@ -1492,6 +1499,8 @@ void fsm_callback(const void * msgin) {
           downSequenceState = 0;
           frontLift.stopManual();
           backLift.stopManual();
+          frontLift.prepareTarget(0);
+          backLift.prepareTarget(0);
           activeArmState = ARM_IDLE;
           customLedMode = 0;
           stopMotor(M5A, M5B);
@@ -1510,8 +1519,11 @@ void fsm_callback(const void * msgin) {
       if (cmd >= 1000 && cmd <= 1300) { 
         moveAsmeServoNonBlocking(cmd - 1000); 
       } 
-      else if (cmd >= 2000 && cmd <= 2300) {                                         
-        currentAsmeAngle = constrain(cmd - 2000, 0, SOFTWARE_LIMIT_MAX);
+      if (cmd >= 3000 && cmd <= 3300) { 
+        moveServo(PIN_ARM_SPEAR, cmd - 3000); 
+      } 
+      else if (cmd >= 3500 && cmd <= 3800) {
+        moveServo(PIN_GRIP, cmd - 3500); 
       }
       break;
   }
@@ -2038,9 +2050,11 @@ void setup() {
   pca60.setPWMFreq(SERVO_FREQ);  
   
   // Base Servo Initialization
-  moveServo(PIN_GRIP, gripOpen);
-  moveServo(PIN_ARM_SPEAR, armUp);
-  
+  int pulseGrip = map(currentGripAngle, 0, 180, SERVOMIN, SERVOMAX);
+  pca60.setPWM(PIN_GRIP, 0, pulseGrip);
+  int pulseArm = map(currentArmAngle, 0, 180, SERVOMIN, SERVOMAX);
+  pca60.setPWM(PIN_ARM_SPEAR, 0, pulseArm);
+
   // ASME Servo Initialization
   setServoAngleRaw(ASME_SERVO_PIN, currentAsmeAngle);
   
@@ -2101,78 +2115,122 @@ void setup() {
 }
 
 void loop() {
-  processIMU();               
-  readEncodersAndFuse();      
+  processIMU();
+  readEncodersAndFuse();
+  RCSOFTCHECK(rclc_executor_spin_some(&executor, RCL_MS_TO_NS(10)));
 
-  RCSOFTCHECK(rclc_executor_spin_some(&executor, RCL_MS_TO_NS(8)));
+  // ── Ramp constants ─────────────────────────────────────────────────────
+  // ACCEL_STEP: high enough that Nav2's own acc_lim_x is never throttled.
+  // At 100 Hz loop + Nav2 acc_lim_x=0.5 m/s², Nav2 changes cmd at ~50 units/s.
+  // ACCEL_STEP=10 allows 1000 units/s — 20x faster → Nav2 passes through freely.
+  // Teleop 0→100 jump still takes 100/10 = 10 ticks (~100ms) → safe for hardware.
+  const float ACCEL_STEP = 10.0f;
 
+  // DECEL_STEP: controls how quickly motors slow. This is the motor-driver
+  // protection value. Too large = back-EMF spike. Too small = robot coasts too far.
+  // 8.0 at 100Hz = 220/8 ≈ 28 ticks = ~280ms stop from full speed.
+  const float DECEL_STEP = 8.0f;
+
+  // ── Ramp helper — uses decel rate when slowing/reversing, accel when speeding up
+  auto rampToward = [](float current, float target, float accel, float decel) -> float {
+    float diff = target - current;
+    if (abs(diff) < 0.01f) return target;
+    // Decelerating when: target has opposite sign, or target magnitude is smaller
+    bool decelerating = (target * current < 0) || (abs(target) < abs(current));
+    float step = decelerating ? decel : accel;
+    if (diff > 0) return current + min(diff,  step);
+    else          return current + max(diff, -step);
+  };
+
+  // ── ESTOP: ramp down, never instant zero ────────────────────────────────
   if (eStopActive) {
     currentState = ESTOP;
-    Vx = 0; Vy = 0; Wz = 0;
-    current_Vx = 0; current_Vy = 0; current_Wz = 0;
-  } 
-  else if (millis() - last_cmd_vel_time < 50) {
-
-    if (cmd_vx == 0.0f && cmd_vy == 0.0f && cmd_wz == 0.0f) {
-      if (currentState == NAV2_DRIVE) {
-        integral1 = integral2 = integral3 = integral4 = 0;
-        prevErr1  = prevErr2  = prevErr3  = prevErr4  = 0;
-        current_Vx = 0; current_Vy = 0; current_Wz = 0;
-      }
-      positionController();
-    } 
-    else {
-      if (currentState != NAV2_DRIVE) {
-        integral1 = integral2 = integral3 = integral4 = 0;
-        prevErr1  = prevErr2  = prevErr3  = prevErr4  = 0;
-        current_Vx = 0; current_Vy = 0; current_Wz = 0; 
-      }
-
-      currentState = NAV2_DRIVE;
-      Vx = cmd_vx;
-      Vy = cmd_vy;
-      Wz = cmd_wz;
-
-      float ACCEL_STEP = 3.0;
-      current_Vx += constrain(Vx - current_Vx, -ACCEL_STEP, ACCEL_STEP);
-      current_Vy += constrain(Vy - current_Vy, -ACCEL_STEP, ACCEL_STEP);
-      current_Wz += constrain(Wz - current_Wz, -ACCEL_STEP, ACCEL_STEP);
-
-      Vx = current_Vx;
-      Vy = current_Vy;
-      Wz = current_Wz;
-
-      target_x = odom_x;
-      target_y = odom_y;
-      target_theta = odom_theta;
-    }
-  } 
-  else {
-    if (currentState == NAV2_DRIVE) {
-      integral1 = integral2 = integral3 = integral4 = 0;
-      prevErr1  = prevErr2  = prevErr3  = prevErr4  = 0;
-      current_Vx = 0; current_Vy = 0; current_Wz = 0;
-    }
-    positionController();
+    current_Vx = rampToward(current_Vx, 0, ACCEL_STEP, DECEL_STEP);
+    current_Vy = rampToward(current_Vy, 0, ACCEL_STEP, DECEL_STEP);
+    current_Wz = rampToward(current_Wz, 0, ACCEL_STEP, DECEL_STEP);
+    Vx = current_Vx; Vy = current_Vy; Wz = current_Wz;
   }
 
-  mecanumControl();           
-  pidCalculation();           
-  outputMotors();             
-  
-  // Non-blocking Concurrent Mechanisms Updates
+  // ── Active cmd_vel window (teleop or Nav2) ───────────────────────────────
+  else if (millis() - last_cmd_vel_time < 150) {
+
+    if (cmd_vx == 0.0f && cmd_vy == 0.0f && cmd_wz == 0.0f) {
+      // All-zero command (teleop stop key / Nav2 braking command)
+      // Ramp to zero first — only hand to positionController when fully stopped
+      current_Vx = rampToward(current_Vx, 0, ACCEL_STEP, DECEL_STEP);
+      current_Vy = rampToward(current_Vy, 0, ACCEL_STEP, DECEL_STEP);
+      current_Wz = rampToward(current_Wz, 0, ACCEL_STEP, DECEL_STEP);
+      Vx = current_Vx; Vy = current_Vy; Wz = current_Wz;
+
+      if (abs(current_Vx) < 1.0f && abs(current_Vy) < 1.0f && abs(current_Wz) < 1.0f) {
+        if (currentState == NAV2_DRIVE) {
+          // Pin position target so robot holds where it stopped
+          target_x     = odom_x;
+          target_y     = odom_y;
+          target_theta = odom_theta;
+          integral1 = integral2 = integral3 = integral4 = 0;
+          prevErr1  = prevErr2  = prevErr3  = prevErr4  = 0;
+        }
+        positionController();
+      }
+    }
+
+    else {
+      // Non-zero cmd_vel: teleop driving or Nav2 path following
+      if (currentState != NAV2_DRIVE) {
+        // Entering NAV2_DRIVE from position control.
+        // Do NOT zero current_Vx here — let rampToward pick up from wherever we are.
+        // This prevents a hard start if the position controller had the robot moving.
+        integral1 = integral2 = integral3 = integral4 = 0;
+        prevErr1  = prevErr2  = prevErr3  = prevErr4  = 0;
+      }
+      currentState = NAV2_DRIVE;
+
+      current_Vx = rampToward(current_Vx, cmd_vx, ACCEL_STEP, DECEL_STEP);
+      current_Vy = rampToward(current_Vy, cmd_vy, ACCEL_STEP, DECEL_STEP);
+      current_Wz = rampToward(current_Wz, cmd_wz, ACCEL_STEP, DECEL_STEP);
+      Vx = current_Vx; Vy = current_Vy; Wz = current_Wz;
+
+      // Keep position targets locked to current odom so when cmd_vel stops,
+      // the position controller has a sane target to hold — no lurch forward
+      target_x     = odom_x;
+      target_y     = odom_y;
+      target_theta = odom_theta;
+    }
+  }
+
+  // ── cmd_vel timed out (no packet in 150ms) ──────────────────────────────
+  else {
+    // Ramp to zero — same motor protection, same reason as above
+    current_Vx = rampToward(current_Vx, 0, ACCEL_STEP, DECEL_STEP);
+    current_Vy = rampToward(current_Vy, 0, ACCEL_STEP, DECEL_STEP);
+    current_Wz = rampToward(current_Wz, 0, ACCEL_STEP, DECEL_STEP);
+    Vx = current_Vx; Vy = current_Vy; Wz = current_Wz;
+
+    if (abs(current_Vx) < 1.0f && abs(current_Vy) < 1.0f && abs(current_Wz) < 1.0f) {
+      if (currentState == NAV2_DRIVE) {
+        target_x     = odom_x;
+        target_y     = odom_y;
+        target_theta = odom_theta;
+        integral1 = integral2 = integral3 = integral4 = 0;
+        prevErr1  = prevErr2  = prevErr3  = prevErr4  = 0;
+      }
+      positionController();
+    }
+  }
+
+  mecanumControl();
+  pidCalculation();
+  outputMotors();
+
   updateAsmeServo();
   updateArmSequenceStateMachine();
   updateChassisMacros();
-
   updateSpearServos();
   moveSpearServo();
-  
-  frontLift.update(); 
+  frontLift.update();
   backLift.update();
-  
   updateDownSequence();
-  
-  updateLEDs();               
-  updateBuzzer();             
+  updateLEDs();
+  updateBuzzer();
 }
