@@ -96,7 +96,7 @@ const unsigned long timeout   = 200;
 #define M4_CW   10
 #define M4_CCW  15
 
-// --- Arm motors (M5 & M6 via PCA40/41, M7-M9 via Native Pi Pico GPIO) ---
+// --- Arm motors (M5 & M6 via PCA40, M7-M9 via Native Pi Pico GPIO) ---
 #define M5_CW  14   
 #define M5_CCW 11
 #define M6_CW  9   
@@ -305,9 +305,9 @@ void handleManualArmCommands() {
     // --- PWM6 -> M6 (pca40) ---
   // FIXED: Changed '=' to '>' to fix latching assignment bug
   if (data.pwm6 > 1) { 
-    armMotorCW(M6_CW, M6_CCW, 2048);
+    armMotorCW(M6_CW, M6_CCW, 3482);
   } else if (data.pwm6 < -1) {
-    armMotorCCW(M6_CW, M6_CCW, 2048);
+    armMotorCCW(M6_CW, M6_CCW, 3482);
   } else {
     armMotorStop(M6_CW, M6_CCW); // Drop power entirely when stick is centered
   }
