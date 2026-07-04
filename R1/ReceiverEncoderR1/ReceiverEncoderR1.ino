@@ -83,7 +83,7 @@ volatile long rawC7 = 0, rawC5 = 0, rawC6 = 0;
 unsigned long lastReceiveTime = 0;
 const unsigned long timeout   = 200;
 
-// --- Mecannum wheels ---
+// --- Mecannum wheels pca40 ---
 #define M1_CW  10
 #define M1_CCW 15
 #define M2_CW  13
@@ -93,7 +93,7 @@ const unsigned long timeout   = 200;
 #define M4_CW   6
 #define M4_CCW  7
 
-// --- Arm motors (M5 & M6 via PCA40/41, M7-M9 via Native Pi Pico GPIO) ---
+// --- Arm motors (M5 & M6 via PCA40, M7-M9 via Native Pi Pico GPIO) ---
 #define M5_CW  14   
 #define M5_CCW 11
 #define M6_CW  12   
