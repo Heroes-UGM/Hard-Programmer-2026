@@ -103,7 +103,7 @@ int targetGripAngle = 155;
 int targetArmAngle = 0;    
 
 unsigned long lastBaseServoTime = 0;
-const unsigned long SERVO_STEP_DELAY = 15; // Speed control: 15ms per 1-degree increment
+const unsigned long SERVO_STEP_DELAY = 10; // Speed control: 15ms per 1-degree increment
 
 int servoState = 0; 
 unsigned long servoTimer = 0;
@@ -204,6 +204,10 @@ const unsigned long POST_MOVE_DELAY = 500;
 /* =========================================================
    ================= CONSTANTS & GEOMETRY ==================
    ========================================================= */
+
+  static unsigned long lastDriveUpdate = 0;
+  const unsigned long DRIVE_INTERVAL = 20; // 50Hz update rate (20ms)
+
 const float MOTOR_PPR = 7.0;
 const float GEAR_RATIO = 19.2;
 const float MTICKS_PER_REV = (MOTOR_PPR * 4.0) * GEAR_RATIO;
@@ -506,6 +510,7 @@ LiftMechanism backLift  = {
 unsigned long lastEncoderTime = 0;
 unsigned long last_cmd_vel_time = 0;
 const int INTERVAL = 20; 
+bool pidReady = false; // set true only when readEncodersAndFuse() has fresh data — keeps PID dt fixed & correct
 
 float prevErr1 = 0, prevErr2 = 0, prevErr3 = 0, prevErr4 = 0;
 float integral1 = 0, integral2 = 0, integral3 = 0, integral4 = 0;
@@ -1323,6 +1328,36 @@ void fsm_callback(const void * msgin) {
     case 34: 
       if (servoState == 0) servoState = 90; 
       break;
+
+    // --- INDIVIDUAL SERVO/MOTOR COMMANDS (non-sequential) ---
+    // Each command below acts immediately and independently — no chaining,
+    // no fixed delays. Sending one of these also cancels any auto-sequence
+    // in progress (51–56) so it can't fight the command.
+    case 600: // Grip: open
+      activeArmState = ARM_IDLE; isArmDelayPhase = false;
+      moveServo(PIN_GRIP, gripOpen);
+      break;
+    case 601: // Grip: close
+      activeArmState = ARM_IDLE; isArmDelayPhase = false;
+      moveServo(PIN_GRIP, gripClose);
+      break;
+    case 602: // Arm spear: up
+      activeArmState = ARM_IDLE; isArmDelayPhase = false;
+      moveServo(PIN_ARM_SPEAR, armUp);
+      break;
+    case 603: // Arm spear: down
+      activeArmState = ARM_IDLE; isArmDelayPhase = false;
+      moveServo(PIN_ARM_SPEAR, armDown);
+      break;
+
+// ASME servo — named presets matching the angles the old sequences used
+    case 630: activeArmState = ARM_IDLE; isArmDelayPhase = false; moveAsmeServoNonBlocking(45);  break; // pickup angle
+    case 631: activeArmState = ARM_IDLE; isArmDelayPhase = false; moveAsmeServoNonBlocking(210); break; // lift/hold angle
+    case 632: activeArmState = ARM_IDLE; isArmDelayPhase = false; moveAsmeServoNonBlocking(28);  break; // home/down angle
+    case 633: activeArmState = ARM_IDLE; isArmDelayPhase = false; moveAsmeServoNonBlocking(200); break; // place angle
+    case 634: activeArmState = ARM_IDLE; isArmDelayPhase = false; moveAsmeServoNonBlocking(220); break; // grab-on-robot angle
+    case 635: activeArmState = ARM_IDLE; isArmDelayPhase = false; moveAsmeServoNonBlocking(215); break; // prep-from-down angle
+    case 636: activeArmState = ARM_IDLE; isArmDelayPhase = false; moveAsmeServoNonBlocking(150); break; // prep-mid angle
     
     // --- AUTONOMOUS DRIVE SEQUENCE ---
     case 40: 
@@ -1697,6 +1732,7 @@ void readEncodersAndFuse() {
     odom_y += dX_forward * sin(odom_theta) + dY_left * cos(odom_theta);
     
     lastEncoderTime = currentTime;
+    pidReady = true; // fresh rpmM1..rpmM4 available — safe to run one PID step with a true 20ms dt
   }
 }
 
@@ -2000,24 +2036,32 @@ int rpmToPWM(float rpm) {
   if (pwm > 0 && pwm < MIN_FRICTION_PWM) pwm = MIN_FRICTION_PWM;
   return constrain(pwm, 0, MAX_PWM);
 }
+// Add state tracking to avoid redundant I2C writes
+// One persistent "last PWM sent" slot per wheel — add near your other globals
+int lastPwm1 = -1, lastPwm2 = -1, lastPwm3 = -1, lastPwm4 = -1;
 
-void driveMotor(uint8_t chA, uint8_t chB, float rpm) {
+void driveMotor(uint8_t chA, uint8_t chB, float rpm, int &lastPwm) {
   int pwm = rpmToPWM(rpm);
-  if (rpm > 0)      { pca40.setPWM(chA, 0, pwm); pca40.setPWM(chB, 0, 0); } 
-  else if (rpm < 0) { pca40.setPWM(chA, 0, 0);   pca40.setPWM(chB, 0, pwm); } 
+  int signedPwm = (rpm < 0) ? -pwm : pwm;   // encode direction so a sign flip isn't seen as "no change"
+
+  if (signedPwm == lastPwm) return;         // already at this exact command — skip the I2C write
+  lastPwm = signedPwm;
+
+  if (rpm > 0)      { pca40.setPWM(chA, 0, pwm); pca40.setPWM(chB, 0, 0); }
+  else if (rpm < 0) { pca40.setPWM(chA, 0, 0);   pca40.setPWM(chB, 0, pwm); }
   else              { pca40.setPWM(chA, 0, 0);   pca40.setPWM(chB, 0, 0); }
 }
 
 void outputMotors() {
   if (eStopActive) {
-    driveMotor(M1A, M1B, 0); driveMotor(M2A, M2B, 0);
-    driveMotor(M3A, M3B, 0); driveMotor(M4A, M4B, 0);
+    driveMotor(M1A, M1B, 0, lastPwm1); driveMotor(M2A, M2B, 0, lastPwm2);
+    driveMotor(M3A, M3B, 0, lastPwm3); driveMotor(M4A, M4B, 0, lastPwm4);
     return;
   }
-  driveMotor(M1A, M1B, outRpm1); 
-  driveMotor(M2A, M2B, outRpm2); 
-  driveMotor(M3A, M3B, outRpm3); 
-  driveMotor(M4A, M4B, outRpm4); 
+  driveMotor(M1A, M1B, outRpm1, lastPwm1); 
+  driveMotor(M2A, M2B, outRpm2, lastPwm2); 
+  driveMotor(M3A, M3B, outRpm3, lastPwm3); 
+  driveMotor(M4A, M4B, outRpm4, lastPwm4); 
 }
 
 /* =========================================================
@@ -2151,7 +2195,7 @@ void loop() {
   };
 
   // ── Command freshness checks ───────────────────────────────────────────
-  bool cmdVelFresh   = (millis() - last_cmd_vel_time < 200);
+  bool cmdVelFresh   = (millis() - last_cmd_vel_time < 250);
   bool cmdVelNonZero = (cmd_vx != 0.0f || cmd_vy != 0.0f || cmd_wz != 0.0f);
   if (relativeMoveActive && cmdVelFresh && cmdVelNonZero) {
     relativeMoveActive = false; // cmd_vel preempts a relative move
@@ -2174,7 +2218,7 @@ void loop() {
   }
 
   // ── Active cmd_vel window (teleop or Nav2) ───────────────────────────────
-  else if (cmdVelFresh) {
+  else if (cmdVelFresh && (millis() - lastDriveUpdate >= DRIVE_INTERVAL)) {
 
     if (!cmdVelNonZero) {
       // All-zero command (teleop stop key / Nav2 braking command)
@@ -2210,12 +2254,13 @@ void loop() {
         prevErr1  = prevErr2  = prevErr3  = prevErr4  = 0;
       }
       currentState = NAV2_DRIVE;
-
-      current_Vx = rampToward(current_Vx, cmd_vx, ACCEL_STEP, DECEL_STEP);
-      current_Vy = rampToward(current_Vy, cmd_vy, ACCEL_STEP, DECEL_STEP);
-      current_Wz = rampToward(current_Wz, cmd_wz, ACCEL_STEP, DECEL_STEP);
-      Vx = current_Vx; Vy = current_Vy; Wz = current_Wz;
-
+      if (millis() - lastDriveUpdate >= DRIVE_INTERVAL) {
+        lastDriveUpdate = millis();  
+        current_Vx = rampToward(current_Vx, cmd_vx, ACCEL_STEP, DECEL_STEP);
+        current_Vy = rampToward(current_Vy, cmd_vy, ACCEL_STEP, DECEL_STEP);
+        current_Wz = rampToward(current_Wz, cmd_wz, ACCEL_STEP, DECEL_STEP);
+        Vx = current_Vx; Vy = current_Vy; Wz = current_Wz;
+      }
       // Keep position targets locked to current odom so when cmd_vel stops,
       // the position controller has a sane target to hold — no lurch forward
       target_x     = odom_x;
@@ -2251,8 +2296,11 @@ void loop() {
   }
 
   mecanumControl();
-  pidCalculation();
-  outputMotors();
+  if (pidReady) {          // only recompute PID when readEncodersAndFuse() just gave fresh rpm data
+    pidCalculation();
+    pidReady = false;
+  }
+  outputMotors();          // keep writing the last-computed PWM every pass — no added latency
 
   updateAsmeServo();
   updateArmSequenceStateMachine();
