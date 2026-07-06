@@ -15,10 +15,10 @@ bool USE_DEADWHEELS = true;
 Adafruit_PWMServoDriver pca40 = Adafruit_PWMServoDriver(0x40);
 Adafruit_PWMServoDriver pca60 = Adafruit_PWMServoDriver(0x60); // Servo & Secondary Motor PCA
 
-int M1A = 11; // Front Left
-int M1B = 14;
-int M2A = 13 ; // Front Right
-int M2B = 12;
+int M1A = 12; // Front Left
+int M1B = 13;
+int M2A = 14 ; // Front Right
+int M2B = 11;
 int M3A = 15; // Rear Right
 int M3B = 10;
 int M4A = 4 ; // Rear Left
@@ -35,10 +35,10 @@ uint8_t M9B = 7 ;
 #define M6A 13
 #define M6B 8
 
-Encoder encM1(11, 10);
-Encoder encM2(8, 9);   
-Encoder encM3(6, 7);   
-Encoder encM4(5, 4);   
+Encoder encM1(7 , 6 );
+Encoder encM2(8 , 9 );   
+Encoder encM3(4 , 5 );   
+Encoder encM4(11, 10);   
 
 Encoder encD1(28, 29); // X (Strafe) 36 37
 Encoder encD2(36, 37); // Y (Forward) 28 29
@@ -1365,7 +1365,6 @@ struct LiftMechanism {
 
   // --- ENCODER SEQUENCE MODES ---
   void triggerLiftSequence() {
-    encoder->write(0);
     prepareTarget(liftTarget); // Uses instance-specific target
     state = STATE_SEQ_LIFT_MOVING;
     setPneumatic(false);
@@ -1504,23 +1503,22 @@ struct LiftMechanism {
 // ==============================================================================
 // Structure initialization matches: { Name, PinA, PinB, PneumaticPin, EncoderObj, HoldPWM, LiftTarget, RetractTarget }
 LiftMechanism frontLift = {
-  "FRONT", M8A, M8B, FRONT_PNEUMATIC_PIN, &encFront,
-  2400, // Lift max pwm 
+  "FRONT", M8A, M8B, frontPneumatic, &encFront,
+  2350, // Lift max pwm 
   1600, // retract Max pwm
   600,  // Increased Hold PWM to counter weight/slip
-  2350, // Specific Front target count
+  2300, // Specific Front target count
   0     // Front retract target
 };
 
 LiftMechanism backLift  = {
-  "BACK",  M9A, M9B, BACK_PNEUMATIC_PIN,  &encBack,  
+  "BACK",  M9A, M9B, backPneumatic,  &encBack,  
   2000, // Lift max pwm
   1800, //retract max pwm
-  250,  // Hold PWM
+  300,  // Hold PWM
   2350, // Specific Back target count
   0     // Back retract target
 };
-
 
 /* =========================================================
    ================= MACRO TEMPLATE N ======================
