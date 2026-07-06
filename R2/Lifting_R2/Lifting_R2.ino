@@ -13,8 +13,8 @@ const int LIFT_MAX_PWM = 2000;
 // Motor Pins
 #define M8A 5  // Front Lift A
 #define M8B 8  // Front Lift B
-#define M9A 4  // Back Lift A
-#define M9B 9  // Back Lift B
+#define M9A 6  // Back Lift A
+#define M9B 7  // Back Lift B
 
 // Encoders (Teensy Pins)
 Encoder encFront(3, 2); 
@@ -60,6 +60,7 @@ struct LiftMechanism {
   
   // Instance-specific properties for handling weight variance
   int liftMaxPWM;
+  int retractMaxPWM;
   int gravityBasePWM;
   long liftTarget;
   long retractTarget;
@@ -112,7 +113,7 @@ struct LiftMechanism {
       return false;
     } 
     else if (error < -tolerance) {
-      setMotorSpeed(-liftMaxPWM); 
+      setMotorSpeed(-retractMaxPWM); 
       return false;
     } 
     else {
@@ -152,7 +153,6 @@ struct LiftMechanism {
 
   // --- ENCODER SEQUENCE MODES ---
   void triggerLiftSequence() {
-    encoder->write(0);
     prepareTarget(liftTarget); // Uses instance-specific target
     state = STATE_SEQ_LIFT_MOVING;
     setPneumatic(false);
@@ -292,19 +292,22 @@ struct LiftMechanism {
 // Structure initialization matches: { Name, PinA, PinB, PneumaticPin, EncoderObj, HoldPWM, LiftTarget, RetractTarget }
 LiftMechanism frontLift = {
   "FRONT", M8A, M8B, FRONT_PNEUMATIC_PIN, &encFront,
-  2400, // Lift max pwm 
+  2350, // Lift max pwm 
+  1600, // retract Max pwm
   600,  // Increased Hold PWM to counter weight/slip
-  2380, // Specific Front target count
+  2300, // Specific Front target count
   0     // Front retract target
 };
 
 LiftMechanism backLift  = {
   "BACK",  M9A, M9B, BACK_PNEUMATIC_PIN,  &encBack,  
   2000, // Lift max pwm
-  250,  // Hold PWM
-  2380, // Specific Back target count
+  1800, //retract max pwm
+  300,  // Hold PWM
+  2350, // Specific Back target count
   0     // Back retract target
 };
+
 
 // ==============================================================================
 // Main Setup & Loop
