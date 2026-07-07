@@ -92,7 +92,7 @@ const int backPneumatic  = 22;
 const int gripOpen  = 155;
 const int gripClose = 53;
 const int armUp     = 0;
-const int armDown   = 97;
+const int armDown   = 102;
 
 // Initialize current tracking angles to match their physical bootup position
 int currentGripAngle = 155; // Matches gripOpen
@@ -240,6 +240,8 @@ const int LIFT_MAX_PWM = 2000; // Renamed to avoid conflicts
 // Sequence Timings
 const unsigned long PNEUMATIC_DELAY = 250; 
 const unsigned long TIME_SEQUENCE_DURATION = 1300; 
+const unsigned long TIME_RETRACT_DURATION = 800;  
+const unsigned long RETRACT_FINAL_HOLD_DURATION = 1500; 
 
 // ==============================================================================
 // System State Management
@@ -259,6 +261,7 @@ enum SystemState {
   // Time-Based Sequence States
   STATE_SEQ_TIME_LIFT_MOVING,
   STATE_SEQ_TIME_LIFT_HOLDING,           
+  STATE_SEQ_TIME_RETRACT_UNJAM,          
   STATE_SEQ_TIME_RETRACT_WAIT_PNEUMATIC,
   STATE_SEQ_TIME_RETRACT_MOVING,
   STATE_SEQ_TIME_RETRACT_HOLDING         
@@ -279,11 +282,14 @@ struct LiftMechanism {
   long retractTarget;
 
   SystemState state = STATE_IDLE;
-  bool isElevated = false;   
+  bool isElevated = false;              
   unsigned long timerStart = 0;
   unsigned long sequenceTimer = 0;
   long targetPosition = 0;
   int activeHoldingPWM = 0; 
+  
+  // Cache to track current active speed to eliminate I2C bus flooding
+  int currentSetSpeed = -9999; 
 
   void init() {
     pinMode(pneumaticPin, OUTPUT);
@@ -292,6 +298,10 @@ struct LiftMechanism {
 
   void setMotorSpeed(int speed) {
     speed = constrain(speed, -liftMaxPWM, liftMaxPWM);
+    
+    if (speed == currentSetSpeed) return; 
+    currentSetSpeed = speed; 
+
     if (speed > 0) {
       pca40.setPWM(pwmPinA, 0, speed);
       pca40.setPWM(pwmPinB, 0, 0);
@@ -353,16 +363,14 @@ struct LiftMechanism {
   void stopManual() {
     setMotorSpeed(0);
     state = STATE_IDLE;
-    unsigned long elapsed = millis() - timerStart;
-    long currentEnc = encoder->read();
   }
 
   // --- ENCODER SEQUENCE MODES ---
   void triggerLiftSequence() {
-    prepareTarget(liftTarget); // Uses instance-specific target
+    prepareTarget(liftTarget); 
     state = STATE_SEQ_LIFT_MOVING;
     setPneumatic(false);
-    isElevated = true;
+    isElevated = true;                  
   }
 
   void triggerRetractSequence() {
@@ -376,13 +384,13 @@ struct LiftMechanism {
     sequenceTimer = millis();
     state = STATE_SEQ_TIME_LIFT_MOVING;
     setPneumatic(false);
-    isElevated = true;
+    isElevated = true;                  
   }
 
   void triggerTimeRetractSequence() {
-    setPneumatic(false);
     sequenceTimer = millis();
-    state = STATE_SEQ_TIME_RETRACT_WAIT_PNEUMATIC;
+    state = STATE_SEQ_TIME_RETRACT_UNJAM; 
+    setMotorSpeed(liftMaxPWM);            
   }
 
   void update() {
@@ -396,8 +404,9 @@ struct LiftMechanism {
         break;
 
       // ================= LIFTING (ENCODER) =================
-      case STATE_SEQ_LIFT_MOVING:
+      case STATE_SEQ_LIFT_MOVING: 
         if (runPositionController()) { 
+          encoder->write(0);
           setPneumatic(true); 
           sequenceTimer = millis();
           state = STATE_SEQ_LIFT_HOLDING;
@@ -406,16 +415,12 @@ struct LiftMechanism {
 
       case STATE_SEQ_LIFT_HOLDING:
         setMotorSpeed(activeHoldingPWM); 
-        if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
-          setMotorSpeed(0); 
-          state = STATE_IDLE;
-        }
         break;
 
       // ================= RETRACTING (ENCODER) =================
       case STATE_SEQ_RETRACT_WAIT_PNEUMATIC:
         if ((millis() - sequenceTimer >= PNEUMATIC_DELAY) && runPositionController()) {
-          prepareTarget(retractTarget); // Uses instance-specific target
+          prepareTarget(retractTarget); 
           state = STATE_SEQ_RETRACT_MOVING;
         }
         break;
@@ -429,9 +434,9 @@ struct LiftMechanism {
 
       case STATE_SEQ_RETRACT_HOLDING:
         setMotorSpeed(activeHoldingPWM); 
-        if (millis() - sequenceTimer >= 2000) {
+        if (millis() - sequenceTimer >= RETRACT_FINAL_HOLD_DURATION) {
           setMotorSpeed(0);
-          isElevated = false;   // ← ADD: physically grounded
+          isElevated = false;          
           state = STATE_IDLE;
         }
         break;
@@ -448,14 +453,20 @@ struct LiftMechanism {
 
       case STATE_SEQ_TIME_LIFT_HOLDING:
         setMotorSpeed(gravityBasePWM); 
-        if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
-          setMotorSpeed(0); 
-          state = STATE_IDLE;
-        }
         break;
 
       // ================= RETRACTING (TIME) =================
+      case STATE_SEQ_TIME_RETRACT_UNJAM:
+        setMotorSpeed(liftMaxPWM); 
+        if (millis() - sequenceTimer >= 25) {
+          setPneumatic(false); 
+          sequenceTimer = millis();
+          state = STATE_SEQ_TIME_RETRACT_WAIT_PNEUMATIC;
+        }
+        break;
+
       case STATE_SEQ_TIME_RETRACT_WAIT_PNEUMATIC:
+        setMotorSpeed(0); 
         if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
           sequenceTimer = millis();
           state = STATE_SEQ_TIME_RETRACT_MOVING;
@@ -463,18 +474,18 @@ struct LiftMechanism {
         break;
 
       case STATE_SEQ_TIME_RETRACT_MOVING:
-        setMotorSpeed(-liftMaxPWM); 
-        if (millis() - sequenceTimer >= TIME_SEQUENCE_DURATION) {
+        setMotorSpeed(-liftMaxPWM);  
+        if (millis() - sequenceTimer >= TIME_RETRACT_DURATION) { 
           sequenceTimer = millis();
           state = STATE_SEQ_TIME_RETRACT_HOLDING; 
-       }
+        }
         break;
 
       case STATE_SEQ_TIME_RETRACT_HOLDING:
         setMotorSpeed(-gravityBasePWM); 
-        if (millis() - sequenceTimer >= PNEUMATIC_DELAY) {
+        if (millis() - sequenceTimer >= RETRACT_FINAL_HOLD_DURATION) {
           setMotorSpeed(0);
-          isElevated = false;   // ← ADD: physically grounded
+          isElevated = false;          
           state = STATE_IDLE;
         }
         break;
@@ -483,27 +494,17 @@ struct LiftMechanism {
 };
 
 // ==============================================================================
-// Instantiate Mechanisms with Specific Targets & Weights
+// Instantiate Mechanisms
 // ==============================================================================
-// Structure initialization matches: { Name, PinA, PinB, PneumaticPin, EncoderObj, HoldPWM, LiftTarget, RetractTarget }
 LiftMechanism frontLift = {
   "FRONT", M8A, M8B, frontPneumatic, &encFront,
-  2350, // Lift max pwm 
-  1600, // retract Max pwm
-  600,  // Increased Hold PWM to counter weight/slip
-  2300, // Specific Front target count
-  0     // Front retract target
+  2250, 1600, 550, 2380, 0
 };
 
 LiftMechanism backLift  = {
   "BACK",  M9A, M9B, backPneumatic,  &encBack,  
-  2000, // Lift max pwm
-  1800, //retract max pwm
-  300,  // Hold PWM
-  2350, // Specific Back target count
-  0     // Back retract target
+  2100, 1800, 300, 2320, 0
 };
-
 /* =========================================================
    ================= GLOBAL STATE ==========================
    ========================================================= */
@@ -1275,7 +1276,7 @@ void relative_move_callback(const void * msgin) {
   const geometry_msgs__msg__Vector3 * msg = (const geometry_msgs__msg__Vector3 *)msgin;
   if (eStopActive) return;
 
-  bool cmdVelFresh   = (millis() - last_cmd_vel_time < 150);
+  bool cmdVelFresh   = (millis() - last_cmd_vel_time < 250);
   bool cmdVelNonZero = (cmd_vx != 0.0f || cmd_vy != 0.0f || cmd_wz != 0.0f);
   if (cmdVelFresh && cmdVelNonZero) {
     return;
@@ -1593,6 +1594,18 @@ void timer_callback(rcl_timer_t * timer, int64_t last_call_time) {
 }
 
 void readIRSensors() {
+  // Throttled to 20Hz. This used to run — and publish over the micro-ROS
+  // transport — on every single pass of loop(), i.e. thousands of times per
+  // second with nothing slowing it down. That flood of outgoing traffic
+  // shares the same serial link the agent uses for everything else
+  // (including your /cmd_vel subscription), so it could starve/delay
+  // incoming commands and even cause the agent to drop the session entirely
+  // (node "disappears" with no reset/beep, because the Teensy never actually
+  // reset — the agent just gave up on it).
+  static unsigned long lastIrUpdate = 0;
+  if (millis() - lastIrUpdate < 75) return;
+  lastIrUpdate = millis();
+
   // KY-032 is active LOW: LOW = obstacle detected, HIGH = clear
   // Invert with ! so bit = 1 means obstacle present (more intuitive)
   bool ir1 = !digitalRead(IR_PIN_1);
@@ -2038,7 +2051,8 @@ int rpmToPWM(float rpm) {
 }
 // Add state tracking to avoid redundant I2C writes
 // One persistent "last PWM sent" slot per wheel — add near your other globals
-int lastPwm1 = -1, lastPwm2 = -1, lastPwm3 = -1, lastPwm4 = -1;
+// Sentinel must be a value rpmToPWM() can NEVER produce (real outputs: 0, or |pwm| ≥ 125)
+int lastPwm1 = -999999, lastPwm2 = -999999, lastPwm3 = -999999, lastPwm4 = -999999;
 
 void driveMotor(uint8_t chA, uint8_t chB, float rpm, int &lastPwm) {
   int pwm = rpmToPWM(rpm);
@@ -2093,8 +2107,14 @@ void setup() {
   pinMode(IR_PIN_2, INPUT);
   pinMode(IR_PIN_3, INPUT);
 
-  pca40.begin(); pca40.setPWMFreq(1600);
-  
+pca40.begin(); pca40.setPWMFreq(1600);
+
+// Guarantee real hardware silence at boot, independent of the skip-write cache
+pca40.setPWM(M1A,0,0); pca40.setPWM(M1B,0,0);
+pca40.setPWM(M2A,0,0); pca40.setPWM(M2B,0,0);
+pca40.setPWM(M3A,0,0); pca40.setPWM(M3B,0,0);
+pca40.setPWM(M4A,0,0); pca40.setPWM(M4B,0,0);
+
   pca60.begin();
   pca60.setOscillatorFrequency(27000000); 
   pca60.setPWMFreq(SERVO_FREQ);  
@@ -2218,7 +2238,14 @@ void loop() {
   }
 
   // ── Active cmd_vel window (teleop or Nav2) ───────────────────────────────
-  else if (cmdVelFresh && (millis() - lastDriveUpdate >= DRIVE_INTERVAL)) {
+  // NOTE: the DRIVE_INTERVAL gate must NOT be part of this outer condition.
+  // lastDriveUpdate is only touched inside the non-zero sub-branch below, so
+  // gating entry to the whole branch on it caused loop() to fall through to
+  // the "cmd_vel timed out" else-clause on most iterations even while a
+  // fresh, non-zero /cmd_vel was still arriving — ramping speed down to zero
+  // and back up dozens of times a second (the in-place jitter). The 20ms
+  // throttle is still applied internally, just below, where it belongs.
+  else if (cmdVelFresh) {
 
     if (!cmdVelNonZero) {
       // All-zero command (teleop stop key / Nav2 braking command)
