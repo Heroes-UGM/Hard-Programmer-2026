@@ -34,7 +34,7 @@ struct __attribute__((packed)) WheelData {
 WheelData dataToSend;
 
 //===================================
-float maxRpm = 100.0;
+float maxRpm = 250.0;
 bool pidToggleState       = true;   // true = 99, false = 98
 bool customMovementActive = false;  // L3 rotation mode
 int circleCycleState = 0;           // 3-Way Cycle Tracker: 0, 1, or 2
@@ -96,7 +96,7 @@ void setup() {
   PS4.attachOnDisconnect(onDisConnect);
 
   Serial.println("Waiting for PS4 Controller Connection...");
-  PS4.begin("60:ff:9e:e5:a6:df");
+  PS4.begin("20:04:20:05:20:06");
 }
 
 void loop() {
@@ -307,7 +307,7 @@ void loop() {
         // --- D-PAD LEFT & RIGHT (PWM8 CONTROL) ---
         if (PS4.Right()) {
           dataToSend.pwm8 = 10.0;
-        } else if (PS4.Left()) {
+        } else if (PS4.Left()) { 
           dataToSend.pwm8 = -10.0;
         } else {
           dataToSend.pwm8 = 0.0;
@@ -342,11 +342,11 @@ void loop() {
         else dataToSend.pwm7 = 0;
 
         // --- D-PAD LEFT & RIGHT (PWM8 CONTROL) ---
-        if (PS4.Right()) {
+        if (PS4.Right()){
           dataToSend.pwm8 = 10.0;
-        } else if (PS4.Left()) {
+        }else if (PS4.Left()){ 
           dataToSend.pwm8 = -10.0;
-        } else {
+        }else{ 
           dataToSend.pwm8 = 0.0;
         }
 
